@@ -44,7 +44,8 @@ function App() {
 
   const angles      = jointAngles(frame);
   const activeCount = frame?.active_joints.length ?? 0;
-  const isMock      = source === 'mock';
+  const isMock        = source === 'mock';
+  const isConnecting  = source === 'connecting';
 
   return (
     <div className="flex h-screen w-screen flex-col bg-iron-bg p-5 text-iron-text">
@@ -60,13 +61,13 @@ function App() {
           <ModeToggle mode={mode} onChange={setMode} />
           <div
             className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.25em] ${
-              isMock
-                ? 'border-iron-warn/50 bg-iron-warn/10 text-iron-warn'
-                : 'border-iron-good/50 bg-iron-good/10 text-iron-good'
+              isMock        ? 'border-iron-warn/50   bg-iron-warn/10   text-iron-warn'
+              : isConnecting ? 'border-iron-muted/50  bg-iron-muted/10  text-iron-muted'
+                             : 'border-iron-good/50   bg-iron-good/10   text-iron-good'
             }`}
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-current" />
-            {isMock ? 'MOCK FEED' : 'CONNECTED'}
+            <span className={`h-1.5 w-1.5 rounded-full bg-current ${isConnecting ? 'animate-pulse' : ''}`} />
+            {isMock ? 'MOCK FEED' : isConnecting ? 'CONNECTING…' : 'CONNECTED'}
           </div>
           <div className="font-mono text-sm text-iron-muted">SESSION {fmtTime(now - startedAt)}</div>
         </div>
@@ -93,7 +94,7 @@ function App() {
           <div className="flex-1">
             <FormDashboard frame={frame} />
           </div>
-          <DebugPanel send={send} disabled={isMock} />
+          <DebugPanel send={send} disabled={isMock || isConnecting} />
         </section>
       </main>
     </div>

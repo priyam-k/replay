@@ -15,6 +15,8 @@ const POSSIBLE_ERRORS = [
 
 const MOCK_ACTIVE = ['hip', 'chest', 'leftHip', 'leftKnee', 'leftAnkle'] as const;
 
+
+
 function squatFrame(t: number, repCount: number, errors: string[], frameId: number): PoseFrame {
   const phase = (Math.sin(t * Math.PI * 2 - Math.PI / 2) + 1) / 2;
   const thighAngle = phase * 1.4;
@@ -60,7 +62,7 @@ function squatFrame(t: number, repCount: number, errors: string[], frameId: numb
   };
 }
 
-export function useMockFeed(): PoseFrame | null {
+export function useMockFeed(enabled = true): PoseFrame | null {
   const [frame, setFrame] = useState<PoseFrame | null>(null);
   const startRef      = useRef(performance.now());
   const repRef        = useRef(0);
@@ -69,6 +71,7 @@ export function useMockFeed(): PoseFrame | null {
   const frameIdRef    = useRef(0);
 
   useEffect(() => {
+    if (!enabled) return;   // don't run when WS feed is configured
     let raf = 0;
     const CYCLE_MS = 3000;
     const tick = () => {
