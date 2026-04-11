@@ -30,4 +30,8 @@ export interface SkeletonFrame {
     errors: string[];
     rep_count: number;
   };
+  /** BLE connection status per IMU device. */
+  imu_status?: Record<string, boolean>;
+  /** Whether T-pose calibration has been captured. */
+  calibrated?: boolean;
 }

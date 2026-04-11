@@ -19,6 +19,7 @@ class JointConfig:
     parent: Optional[str] = None  # None for root joint
     bone_length: float = 0.0  # Distance from parent to this joint (meters)
     has_sensor: bool = False  # Whether this joint has an IMU sensor
+    rest_direction: Optional[List[float]] = None  # Unit direction of bone at identity rotation (default: [1,0,0])
 
 
 @dataclass
@@ -122,9 +123,17 @@ class ForwardKinematics:
         positions = {}
         rotations = {}
         
-        # Initialize root joint
+        # Initialize root joint — apply sensor rotation if available
         positions["root"] = self.config.root_position.copy()
-        rotations["root"] = Rotation.identity()
+        if "root" in sensor_quaternions:
+            root_rot = Rotation.from_quat(sensor_quaternions["root"])
+            if self.calibration_quats and "root" in self.calibration_quats:
+                root_rot = root_rot * self.calibration_quats["root"].inv()
+            rotations["root"] = root_rot
+        elif use_last_if_missing and "root" in self._last_rotations:
+            rotations["root"] = self._last_rotations["root"]
+        else:
+            rotations["root"] = Rotation.identity()
         
         # Traverse hierarchy: process all joints in order (parent before child)
         processed = {"root"}
@@ -162,7 +171,8 @@ class ForwardKinematics:
                 
                 # Calculate global position: parent_pos + rotated_bone_vector
                 parent_pos = positions[parent_name]
-                bone_vector = np.array([joint_cfg.bone_length, 0.0, 0.0])
+                rest_dir = np.array(joint_cfg.rest_direction) if joint_cfg.rest_direction else np.array([1.0, 0.0, 0.0])
+                bone_vector = rest_dir * joint_cfg.bone_length
                 rotated_bone = global_rotation.apply(bone_vector)
                 positions[joint_name] = parent_pos + rotated_bone
                 

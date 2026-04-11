@@ -30,25 +30,35 @@ def create_arm_config() -> KinematicConfig:
             name="root",
             parent=None,
             bone_length=0.0,
-            has_sensor=True  # Chest sensor
+            has_sensor=False  # Fixed hip anchor
+        ),
+        "chest": JointConfig(
+            name="chest",
+            parent="root",
+            bone_length=0.28,  # Hip to chest
+            has_sensor=True,  # IMU_1 — chest sensor
+            rest_direction=[0.0, 1.0, 0.0]  # Upward (torso stick)
         ),
         "shoulder": JointConfig(
             name="shoulder",
-            parent="root",
+            parent="chest",
             bone_length=0.15,  # Chest to shoulder
-            has_sensor=False
+            has_sensor=False,
+            rest_direction=[1.0, 0.0, 0.0]  # Lateral (right)
         ),
         "upper_arm": JointConfig(
             name="upper_arm",
             parent="shoulder",
             bone_length=0.30,  # Shoulder to elbow
-            has_sensor=True  # IMU on upper arm
+            has_sensor=True,  # IMU_2 — upper arm sensor
+            rest_direction=[0.0, -1.0, 0.0]  # Downward at rest
         ),
         "forearm": JointConfig(
             name="forearm",
             parent="upper_arm",
             bone_length=0.25,  # Elbow to wrist
-            has_sensor=True  # IMU on forearm
+            has_sensor=True,  # IMU_3 — forearm sensor
+            rest_direction=[0.0, -1.0, 0.0]  # Downward at rest
         ),
     }
     
