@@ -5,228 +5,231 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ARKit Point Cloud Viewer</title>
     <style>
-      html,
-      body {
-        margin: 0;
-        width: 100%;
-        height: 100%;
-        overflow: hidden;
-        background: #07090f;
+      html, body {
+        margin: 0; width: 100%; height: 100%;
+        overflow: hidden; background: #07090f;
         color: #d8e6ff;
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       }
-      #app {
-        width: 100%;
-        height: 100%;
-      }
+      #app { width: 100%; height: 100%; }
       #hud {
-        position: fixed;
-        top: 12px;
-        left: 12px;
+        position: fixed; top: 12px; left: 12px;
         background: rgba(3, 7, 18, 0.75);
         border: 1px solid rgba(120, 154, 214, 0.45);
-        border-radius: 10px;
-        padding: 10px 12px;
-        font-size: 12px;
-        line-height: 1.45;
-        white-space: pre;
-        z-index: 10;
-        pointer-events: none;
+        border-radius: 10px; padding: 10px 12px;
+        font-size: 12px; line-height: 1.45; white-space: pre;
+        z-index: 10; pointer-events: none;
       }
       #hint {
-        position: fixed;
-        bottom: 12px;
-        left: 12px;
+        position: fixed; bottom: 12px; left: 12px;
         background: rgba(3, 7, 18, 0.75);
         border: 1px solid rgba(120, 154, 214, 0.45);
-        border-radius: 10px;
-        padding: 8px 10px;
-        font-size: 12px;
-        color: #a9bfe8;
-        z-index: 10;
-        pointer-events: none;
+        border-radius: 10px; padding: 8px 10px;
+        font-size: 12px; color: #a9bfe8;
+        z-index: 10; pointer-events: none;
       }
     </style>
   </head>
   <body>
     <div id="app"></div>
     <div id="hud">starting...</div>
-    <div id="hint">Drag to orbit, scroll to zoom</div>
+    <div id="hint">Drag to orbit · Scroll to zoom · [C] clear</div>
 
-    <script src="https://unpkg.com/three@0.152.2/build/three.min.js"></script>
-    <script>
+    <script type="importmap">
+      { "imports": {
+        "three": "https://unpkg.com/three@0.152.2/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.152.2/examples/jsm/"
+      }}
+    </script>
+    <script type="module">
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
       const app = document.getElementById("app");
       const hud = document.getElementById("hud");
 
+      // ── Scene ──────────────────────────────────────────────────────────────
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(0x07090f);
 
-      const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.01, 1000);
-      camera.position.set(1.2, 0.6, 1.2);
+      const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.01, 200);
+      camera.position.set(0, 1.5, 3);
 
       const renderer = new THREE.WebGLRenderer({ antialias: true });
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.setSize(innerWidth, innerHeight);
       app.appendChild(renderer.domElement);
 
-      let azimuth = 0;
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.06;
 
-      scene.add(new THREE.GridHelper(2, 20, 0x3c5f9e, 0x223352));
+      scene.add(new THREE.GridHelper(4, 40, 0x3c5f9e, 0x223352));
       scene.add(new THREE.AxesHelper(0.3));
 
-      // Accumulated ring buffer — holds up to MAX_PTS world-space points.
-      // New points overwrite the oldest slot when the buffer is full.
-      const MAX_PTS = 200_000;
-      const accPos = new Float32Array(MAX_PTS * 3);
-      const accCol = new Float32Array(MAX_PTS * 3);
-      let writePt   = 0;   // next write slot index (in points, wraps mod MAX_PTS)
-      let filledPts = 0;   // how many slots are valid (saturates at MAX_PTS)
+      // ── Ring buffer ────────────────────────────────────────────────────────
+      const MAX_PTS = 300_000;
+      const accPos  = new Float32Array(MAX_PTS * 3);
+      const accCol  = new Float32Array(MAX_PTS * 3);
+      let writePt   = 0;
+      let filledPts = 0;
 
       const posAttr = new THREE.BufferAttribute(accPos, 3);
       const colAttr = new THREE.BufferAttribute(accCol, 3);
       posAttr.setUsage(THREE.DynamicDrawUsage);
       colAttr.setUsage(THREE.DynamicDrawUsage);
 
-      const cloudGeometry = new THREE.BufferGeometry();
-      cloudGeometry.setAttribute("position", posAttr);
-      cloudGeometry.setAttribute("color", colAttr);
-      cloudGeometry.setDrawRange(0, 0);
+      const cloudGeo = new THREE.BufferGeometry();
+      cloudGeo.setAttribute("position", posAttr);
+      cloudGeo.setAttribute("color",    colAttr);
+      cloudGeo.setDrawRange(0, 0);
 
-      const cloudMaterial = new THREE.PointsMaterial({
-        vertexColors: true,
-        size: 0.018,
-        sizeAttenuation: true,
+      // ── Gaussian-disk point shader ─────────────────────────────────────────
+      // Renders each point as a smooth Gaussian circle (not a square pixel).
+      // Dense regions look almost solid; edges fade softly — like Gaussian splats
+      // but zero training required, works directly with the live point stream.
+      const splatMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+          baseSize: { value: 9.0 },   // base screen-pixels; tweak for density
+        },
+        vertexShader: /* glsl */`
+          attribute vec3 color;
+          varying vec3  vColor;
+
+          uniform float baseSize;
+
+          void main() {
+            vColor = color;
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+
+            // Depth-attenuated size: close points are bigger (world-scale feel)
+            gl_PointSize = baseSize * (1.5 / -mvPos.z);
+            gl_PointSize = clamp(gl_PointSize, 1.0, 40.0);
+
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */`
+          varying vec3 vColor;
+
+          void main() {
+            // gl_PointCoord: (0,0) top-left to (1,1) bottom-right
+            vec2  uv = gl_PointCoord - 0.5;   // center at origin
+            float r2 = dot(uv, uv) * 4.0;     // 0 at center, 1 at disk edge
+
+            if (r2 > 1.0) discard;             // circular clip
+
+            // Gaussian falloff — soft, overlapping disks fill in the gaps
+            float alpha = exp(-r2 * 2.5);
+
+            gl_FragColor = vec4(vColor, alpha);
+          }
+        `,
         transparent: true,
-        opacity: 0.9,
+        depthWrite:  false,    // required for correct alpha blending between disks
+        vertexColors: false,   // colors come through the custom 'color' attribute
       });
-      const cloud = new THREE.Points(cloudGeometry, cloudMaterial);
+
+      const cloud = new THREE.Points(cloudGeo, splatMaterial);
       scene.add(cloud);
 
-      function clearCloud() {
-        writePt = 0;
-        filledPts = 0;
-        cloudGeometry.setDrawRange(0, 0);
-      }
-
+      // Camera marker
       const camMarker = new THREE.Mesh(
         new THREE.SphereGeometry(0.025, 16, 16),
         new THREE.MeshBasicMaterial({ color: 0xff4b5c })
       );
       scene.add(camMarker);
 
-      let rx = 0;
-      let errors = 0;
-      let lastPts = 0;
-      let lastTs = 0;
-      let connected = false;
+      // ── State ──────────────────────────────────────────────────────────────
+      let rx = 0, errors = 0, lastPts = 0, lastTs = 0, connected = false;
+
+      function clearCloud() {
+        writePt = 0; filledPts = 0;
+        cloudGeo.setDrawRange(0, 0);
+      }
 
       function updateHud() {
         const age = lastTs ? Math.round(performance.now() - lastTs) : -1;
         hud.textContent = [
           `ws: ${connected ? "connected" : "disconnected"}`,
           `rx: ${rx}  age_ms: ${age >= 0 ? age : "-"}`,
-          `accumulated: ${filledPts.toLocaleString()} / ${MAX_PTS.toLocaleString()}`,
-          `last frame: ${lastPts} pts`,
-          `errors: ${errors}`,
-          `[C] clear cloud`,
+          `pts: ${filledPts.toLocaleString()} / ${MAX_PTS.toLocaleString()}`,
+          `last frame: ${lastPts} pts  errors: ${errors}`,
         ].join("\n");
       }
 
-      // Binary frame layout (little-endian) — matches contentview.swift:
-      //   u32  magic  = 0x41524b54 ("ARKT")
-      //   f64  timestamp
-      //   f32  cameraMatrix[16]  (col-major)
-      //   f32  quatXYZW[4]
-      //   u32  pointCount
-      //   pointCount × { f32 x, f32 y, f32 z, u8 r, u8 g, u8 b }  (15 bytes)
-      const HEADER_BYTES = 96;
-      const POINT_BYTES = 15;
-      const MAGIC = 0x41524b54;
+      // ── Binary frame ───────────────────────────────────────────────────────
+      const MAGIC  = 0x41524b54;
+      const HEADER = 96;
+      const PT_SZ  = 15;
 
       function handleBinaryFrame(buf) {
-        if (buf.byteLength < HEADER_BYTES) return;
+        if (buf.byteLength < HEADER) return;
         const view = new DataView(buf);
         if (view.getUint32(0, true) !== MAGIC) return;
 
-        // mat at offset 12 — 4-byte aligned.
-        const mat = new Float32Array(buf, 12, 16);
+        const mat   = new Float32Array(buf, 12, 16);
         const count = view.getUint32(92, true);
-        if (buf.byteLength < HEADER_BYTES + count * POINT_BYTES) return;
+        if (buf.byteLength < HEADER + count * PT_SZ) return;
 
-        // Write incoming points into the ring buffer.
-        for (let i = 0; i < count; i += 1) {
-          const base = HEADER_BYTES + i * POINT_BYTES;
+        for (let i = 0; i < count; i++) {
+          const base = HEADER + i * PT_SZ;
           const slot = (writePt % MAX_PTS) * 3;
-          accPos[slot]     = view.getFloat32(base + 0, true);
-          accPos[slot + 1] = view.getFloat32(base + 4, true);
-          accPos[slot + 2] = view.getFloat32(base + 8, true);
+          accPos[slot]     = view.getFloat32(base + 0,  true);
+          accPos[slot + 1] = view.getFloat32(base + 4,  true);
+          accPos[slot + 2] = view.getFloat32(base + 8,  true);
           accCol[slot]     = view.getUint8(base + 12) / 255;
           accCol[slot + 1] = view.getUint8(base + 13) / 255;
           accCol[slot + 2] = view.getUint8(base + 14) / 255;
           writePt++;
         }
-        filledPts = Math.min(filledPts + count, MAX_PTS);
-
-        posAttr.needsUpdate = true;
-        colAttr.needsUpdate = true;
-        cloudGeometry.setDrawRange(0, filledPts);
-        cloudGeometry.computeBoundingSphere();
+        if (count > 0) {
+          filledPts = Math.min(filledPts + count, MAX_PTS);
+          posAttr.needsUpdate = true;
+          colAttr.needsUpdate = true;
+          cloudGeo.setDrawRange(0, filledPts);
+          cloudGeo.computeBoundingSphere();
+        }
 
         lastPts = count;
-        rx += 1;
-        lastTs = performance.now();
-
+        rx++; lastTs = performance.now();
         camMarker.position.set(mat[12], mat[13], mat[14]);
         updateHud();
       }
 
+      // ── WebSocket — connects directly to bridge ────────────────────────────
       function connect() {
         const ws = new WebSocket("ws://127.0.0.1:8765");
         ws.binaryType = "arraybuffer";
-
         ws.addEventListener("open", () => {
           connected = true;
           hud.style.borderColor = "rgba(86, 214, 132, 0.65)";
           updateHud();
         });
-
         ws.addEventListener("close", () => {
           connected = false;
           hud.style.borderColor = "rgba(214, 120, 120, 0.65)";
           updateHud();
           setTimeout(connect, 800);
         });
-
-        ws.addEventListener("message", (event) => {
+        ws.addEventListener("message", (e) => {
           try {
-            if (event.data instanceof ArrayBuffer) {
-              handleBinaryFrame(event.data);
-            } else {
-              // Ignore any stray text messages.
-            }
-          } catch (e) {
-            errors += 1;
-            updateHud();
-          }
+            if (e.data instanceof ArrayBuffer) handleBinaryFrame(e.data);
+          } catch (err) { errors++; updateHud(); }
         });
       }
 
+      // ── Render loop ────────────────────────────────────────────────────────
       function animate() {
         requestAnimationFrame(animate);
-        azimuth += 0.002;
-        const r = 1.9;
-        camera.position.x = Math.cos(azimuth) * r;
-        camera.position.z = Math.sin(azimuth) * r;
-        camera.position.y = 1.0;
-        camera.lookAt(0, 0, 0);
+        controls.update();
         renderer.render(scene, camera);
       }
 
       window.addEventListener("resize", () => {
-        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.aspect = innerWidth / innerHeight;
         camera.updateProjectionMatrix();
-        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setSize(innerWidth, innerHeight);
       });
 
       window.addEventListener("keydown", (e) => {
@@ -234,7 +237,7 @@
       });
 
       updateHud();
-      hud.textContent = "booted viewer, connecting websocket...";
+      hud.textContent = "booted — connecting to bridge on :8765…";
       connect();
       animate();
     </script>

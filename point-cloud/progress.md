@@ -45,10 +45,13 @@ Reference JS decoder lives in [viewer.html](viewer.html) (`handleBinaryFrame`) �
 
 ## How to run
 1. Mac: `python3 point-cloud/udp_ws_bridge.py`
-2. Mac: open [viewer.html](viewer.html) in a browser (or use any WS client on `ws://127.0.0.1:8765`).
-3. iPhone: build + run in Xcode (target iOS 26.0, tested on iPhone 13 Pro / iOS 26.4).
+2. Mac: `python3 point-cloud/reconstruct.py`  ← new: Poisson reconstruction service
+3. Mac: open [viewer.html](viewer.html) in a browser (connects to reconstruct.py on :8766).
+4. iPhone: build + run in Xcode (target iOS 26.0, tested on iPhone 13 Pro / iOS 26.4).
 
 Stats line from the bridge: `rx=N bytes=N clients=N age_ms=N src=ip:port`.
+
+Dependencies for reconstruct.py: `pip install open3d scipy websockets`
 
 ## Known non-issues
 - SourceKit diagnostics on [contentview.swift](contentview.swift) (`Cannot find type 'UIViewRepresentable'`, etc.) are false positives — local LSP has no iOS SDK. Xcode build is fine.
