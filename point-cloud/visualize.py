@@ -92,15 +92,16 @@ def recv_loop(bind_addr, port, max_points):
             pts_in = pkt.get("pointCloud", [])
             mat = pkt.get("cameraMatrix")
             quat = pkt.get("quatXYZW", [0.0, 0.0, 0.0, 1.0])
+            scale = float(pkt.get("scale", 1.0))
 
             pts_raw = np.asarray(pts_in, dtype=np.float32) if pts_in else np.empty((0, 3))
             colors_out = None
 
             if pts_raw.ndim == 2 and pts_raw.shape[1] == 6:
-                pts = pts_raw[:, :3]
+                pts = pts_raw[:, :3] * scale
                 colors_out = (pts_raw[:, 3:6] / 255.0).clip(0.0, 1.0).astype(np.float32)
             elif pts_raw.ndim == 2 and pts_raw.shape[1] == 3:
-                pts = pts_raw
+                pts = pts_raw * scale
             else:
                 pts = np.empty((0, 3), dtype=np.float32)
 
