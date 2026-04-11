@@ -75,18 +75,39 @@
       scene.add(new THREE.GridHelper(2, 20, 0x3c5f9e, 0x223352));
       scene.add(new THREE.AxesHelper(0.3));
 
+      // Accumulated ring buffer — holds up to MAX_PTS world-space points.
+      // New points overwrite the oldest slot when the buffer is full.
+      const MAX_PTS = 200_000;
+      const accPos = new Float32Array(MAX_PTS * 3);
+      const accCol = new Float32Array(MAX_PTS * 3);
+      let writePt   = 0;   // next write slot index (in points, wraps mod MAX_PTS)
+      let filledPts = 0;   // how many slots are valid (saturates at MAX_PTS)
+
+      const posAttr = new THREE.BufferAttribute(accPos, 3);
+      const colAttr = new THREE.BufferAttribute(accCol, 3);
+      posAttr.setUsage(THREE.DynamicDrawUsage);
+      colAttr.setUsage(THREE.DynamicDrawUsage);
+
       const cloudGeometry = new THREE.BufferGeometry();
-      cloudGeometry.setAttribute("position", new THREE.Float32BufferAttribute([], 3));
-      cloudGeometry.setAttribute("color", new THREE.Float32BufferAttribute([], 3));
+      cloudGeometry.setAttribute("position", posAttr);
+      cloudGeometry.setAttribute("color", colAttr);
+      cloudGeometry.setDrawRange(0, 0);
+
       const cloudMaterial = new THREE.PointsMaterial({
         vertexColors: true,
-        size: 0.06,
+        size: 0.018,
         sizeAttenuation: true,
         transparent: true,
         opacity: 0.9,
       });
       const cloud = new THREE.Points(cloudGeometry, cloudMaterial);
       scene.add(cloud);
+
+      function clearCloud() {
+        writePt = 0;
+        filledPts = 0;
+        cloudGeometry.setDrawRange(0, 0);
+      }
 
       const camMarker = new THREE.Mesh(
         new THREE.SphereGeometry(0.025, 16, 16),
@@ -97,7 +118,6 @@
       let rx = 0;
       let errors = 0;
       let lastPts = 0;
-      let src = "-";
       let lastTs = 0;
       let connected = false;
 
@@ -105,11 +125,11 @@
         const age = lastTs ? Math.round(performance.now() - lastTs) : -1;
         hud.textContent = [
           `ws: ${connected ? "connected" : "disconnected"}`,
-          `rx: ${rx}`,
-          `points: ${lastPts}`,
+          `rx: ${rx}  age_ms: ${age >= 0 ? age : "-"}`,
+          `accumulated: ${filledPts.toLocaleString()} / ${MAX_PTS.toLocaleString()}`,
+          `last frame: ${lastPts} pts`,
           `errors: ${errors}`,
-          `src: ${src}`,
-          `age_ms: ${age >= 0 ? age : "-"}`,
+          `[C] clear cloud`,
         ].join("\n");
       }
 
@@ -124,46 +144,39 @@
       const POINT_BYTES = 15;
       const MAGIC = 0x41524b54;
 
-      function applyPoints(positions, colors) {
-        const n = positions.length / 3;
-        if (n < 20) cloudMaterial.size = 0.12;
-        else if (n < 100) cloudMaterial.size = 0.08;
-        else if (n < 500) cloudMaterial.size = 0.04;
-        else if (n < 2000) cloudMaterial.size = 0.02;
-        else cloudMaterial.size = 0.012;
-        cloudGeometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-        cloudGeometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-        cloudGeometry.computeBoundingSphere();
-      }
-
       function handleBinaryFrame(buf) {
         if (buf.byteLength < HEADER_BYTES) return;
         const view = new DataView(buf);
         if (view.getUint32(0, true) !== MAGIC) return;
 
-        // mat at offset 12, quat at offset 76 — both 4-byte aligned.
+        // mat at offset 12 — 4-byte aligned.
         const mat = new Float32Array(buf, 12, 16);
         const count = view.getUint32(92, true);
-        const expected = HEADER_BYTES + count * POINT_BYTES;
-        if (buf.byteLength < expected) return;
+        if (buf.byteLength < HEADER_BYTES + count * POINT_BYTES) return;
 
-        const positions = new Float32Array(count * 3);
-        const colors = new Float32Array(count * 3);
+        // Write incoming points into the ring buffer.
         for (let i = 0; i < count; i += 1) {
           const base = HEADER_BYTES + i * POINT_BYTES;
-          positions[i * 3 + 0] = view.getFloat32(base + 0, true);
-          positions[i * 3 + 1] = view.getFloat32(base + 4, true);
-          positions[i * 3 + 2] = view.getFloat32(base + 8, true);
-          colors[i * 3 + 0] = view.getUint8(base + 12) / 255;
-          colors[i * 3 + 1] = view.getUint8(base + 13) / 255;
-          colors[i * 3 + 2] = view.getUint8(base + 14) / 255;
+          const slot = (writePt % MAX_PTS) * 3;
+          accPos[slot]     = view.getFloat32(base + 0, true);
+          accPos[slot + 1] = view.getFloat32(base + 4, true);
+          accPos[slot + 2] = view.getFloat32(base + 8, true);
+          accCol[slot]     = view.getUint8(base + 12) / 255;
+          accCol[slot + 1] = view.getUint8(base + 13) / 255;
+          accCol[slot + 2] = view.getUint8(base + 14) / 255;
+          writePt++;
         }
+        filledPts = Math.min(filledPts + count, MAX_PTS);
+
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        cloudGeometry.setDrawRange(0, filledPts);
+        cloudGeometry.computeBoundingSphere();
 
         lastPts = count;
         rx += 1;
         lastTs = performance.now();
 
-        applyPoints(positions, colors);
         camMarker.position.set(mat[12], mat[13], mat[14]);
         updateHud();
       }
@@ -214,6 +227,10 @@
         camera.aspect = window.innerWidth / window.innerHeight;
         camera.updateProjectionMatrix();
         renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "c" || e.key === "C") clearCloud();
       });
 
       updateHud();
