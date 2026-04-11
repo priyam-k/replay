@@ -216,30 +216,53 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
     ///   f32[vertexCount×3]  vertex positions (anchor local space)
     ///   f32[vertexCount×3]  vertex normals   (anchor local space)
     ///   u32[faceCount×3]    triangle indices
+    ///   u8[vertexCount×3]   vertex colors rgb (sampled from camera; grey=not visible)
     private func buildMeshFrame(anchor: ARMeshAnchor) -> Data {
-        let vSrc = anchor.geometry.vertices   // Float3, anchor-local
-        let nSrc = anchor.geometry.normals    // Float3, anchor-local
-        let fSrc = anchor.geometry.faces      // triangle index list
+        let arFrame = latestFrame
+        let vSrc = anchor.geometry.vertices
+        let nSrc = anchor.geometry.normals
+        let fSrc = anchor.geometry.faces
 
         let vertexCount = UInt32(vSrc.count)
         let faceCount   = UInt32(fSrc.count)
 
-        var frame = Data()
-        frame.reserveCapacity(92 + Int(vertexCount) * 24 + Int(faceCount) * 12)
+        // Lock camera image for color sampling
+        var capturedImage: CVPixelBuffer? = nil
+        var yPlane: UnsafeMutablePointer<UInt8>? = nil
+        var cbcrPlane: UnsafeMutablePointer<UInt8>? = nil
+        var yStride = 0, cbcrStride = 0, colorW = 0, colorH = 0
+        var fxImg: Float = 0, fyImg: Float = 0, cxImg: Float = 0, cyImg: Float = 0
+        var worldToCam = matrix_identity_float4x4
 
-        // magic
+        if let f = arFrame {
+            let pb = f.capturedImage
+            CVPixelBufferLockBaseAddress(pb, .readOnly)
+            capturedImage = pb
+            yPlane     = CVPixelBufferGetBaseAddressOfPlane(pb, 0)!.assumingMemoryBound(to: UInt8.self)
+            cbcrPlane  = CVPixelBufferGetBaseAddressOfPlane(pb, 1)!.assumingMemoryBound(to: UInt8.self)
+            yStride    = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+            cbcrStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+            colorW     = CVPixelBufferGetWidthOfPlane(pb, 0)
+            colorH     = CVPixelBufferGetHeightOfPlane(pb, 0)
+            let K      = f.camera.intrinsics
+            fxImg = K.columns.0.x; fyImg = K.columns.1.y
+            cxImg = K.columns.2.x; cyImg = K.columns.2.y
+            worldToCam = simd_inverse(f.camera.transform)
+        }
+        defer {
+            if let pb = capturedImage { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        }
+
+        var data = Data()
+        data.reserveCapacity(92 + Int(vertexCount) * 27 + Int(faceCount) * 12)
+
+        // header
         var magic: UInt32 = 0x4d455348
-        withUnsafeBytes(of: &magic) { frame.append(contentsOf: $0) }
-
-        // UUID (16 bytes)
-        withUnsafeBytes(of: anchor.identifier.uuid) { frame.append(contentsOf: $0) }
-
-        // counts
+        withUnsafeBytes(of: &magic) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: anchor.identifier.uuid) { data.append(contentsOf: $0) }
         var vc = vertexCount, fc = faceCount
-        withUnsafeBytes(of: &vc) { frame.append(contentsOf: $0) }
-        withUnsafeBytes(of: &fc) { frame.append(contentsOf: $0) }
-
-        // anchor transform (col-major)
+        withUnsafeBytes(of: &vc) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &fc) { data.append(contentsOf: $0) }
         let t = anchor.transform
         let tf: [Float32] = [
             t.columns.0.x, t.columns.0.y, t.columns.0.z, t.columns.0.w,
@@ -247,16 +270,16 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
             t.columns.2.x, t.columns.2.y, t.columns.2.z, t.columns.2.w,
             t.columns.3.x, t.columns.3.y, t.columns.3.z, t.columns.3.w,
         ]
-        tf.withUnsafeBytes { frame.append(contentsOf: $0) }
+        tf.withUnsafeBytes { data.append(contentsOf: $0) }
 
-        // vertices (stride may be 16 with padding; read only xyz)
+        // vertices (stride may be 16 with padding float; read only xyz)
         let vPtr = vSrc.buffer.contents().advanced(by: vSrc.offset)
         for i in 0..<Int(vertexCount) {
             let p = vPtr.advanced(by: i * vSrc.stride).assumingMemoryBound(to: Float32.self)
             var x = p[0], y = p[1], z = p[2]
-            withUnsafeBytes(of: &x) { frame.append(contentsOf: $0) }
-            withUnsafeBytes(of: &y) { frame.append(contentsOf: $0) }
-            withUnsafeBytes(of: &z) { frame.append(contentsOf: $0) }
+            withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: &y) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: &z) { data.append(contentsOf: $0) }
         }
 
         // normals
@@ -264,12 +287,12 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
         for i in 0..<Int(vertexCount) {
             let p = nPtr.advanced(by: i * nSrc.stride).assumingMemoryBound(to: Float32.self)
             var nx = p[0], ny = p[1], nz = p[2]
-            withUnsafeBytes(of: &nx) { frame.append(contentsOf: $0) }
-            withUnsafeBytes(of: &ny) { frame.append(contentsOf: $0) }
-            withUnsafeBytes(of: &nz) { frame.append(contentsOf: $0) }
+            withUnsafeBytes(of: &nx) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: &ny) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: &nz) { data.append(contentsOf: $0) }
         }
 
-        // face indices — always emit as u32 regardless of source width
+        // face indices — always u32
         let fPtr = fSrc.buffer.contents()
         let totalIdx = Int(faceCount) * fSrc.indexCountPerPrimitive
         for i in 0..<totalIdx {
@@ -279,10 +302,39 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
             } else {
                 idx = fPtr.advanced(by: i * 4).assumingMemoryBound(to: UInt32.self).pointee
             }
-            withUnsafeBytes(of: &idx) { frame.append(contentsOf: $0) }
+            withUnsafeBytes(of: &idx) { data.append(contentsOf: $0) }
         }
 
-        return frame
+        // vertex colors — project each vertex into the current camera frame
+        let anchorTf = anchor.transform
+        for i in 0..<Int(vertexCount) {
+            let p = vPtr.advanced(by: i * vSrc.stride).assumingMemoryBound(to: Float32.self)
+            var r: UInt8 = 160, g: UInt8 = 160, b: UInt8 = 160  // default mid-grey
+
+            if capturedImage != nil {
+                let worldPt = anchorTf * simd_float4(p[0], p[1], p[2], 1)
+                let camPt   = worldToCam * worldPt
+                if camPt.z < 0 {
+                    let depth = -camPt.z
+                    let u = fxImg * camPt.x / depth + cxImg
+                    let v = -fyImg * camPt.y / depth + cyImg
+                    let px = Int(u), py = Int(v)
+                    if px >= 0, px < colorW, py >= 0, py < colorH {
+                        let Y  = Int(yPlane![py * yStride + px])
+                        let off = (py / 2) * cbcrStride + (px / 2) * 2
+                        let Cb = Int(cbcrPlane![off])
+                        let Cr = Int(cbcrPlane![off + 1])
+                        r = UInt8(min(max(Int(Double(Y) + 1.402    * Double(Cr - 128)), 0), 255))
+                        g = UInt8(min(max(Int(Double(Y) - 0.344136 * Double(Cb - 128)
+                                                        - 0.714136 * Double(Cr - 128)), 0), 255))
+                        b = UInt8(min(max(Int(Double(Y) + 1.772    * Double(Cb - 128)), 0), 255))
+                    }
+                }
+            }
+            data.append(r); data.append(g); data.append(b)
+        }
+
+        return data
     }
 
     // MARK: Color sampling (sparse fallback)
