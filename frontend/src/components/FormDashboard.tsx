@@ -3,9 +3,9 @@ import { ScoreMeter } from './ScoreMeter';
 import { RepCounter } from './RepCounter';
 import { ErrorCallouts } from './ErrorCallouts';
 
-function RetroPanel({ children, className = '' }: { children: React.ReactNode; className?: string }) {
+function Panel({ children, className = '' }: { children: React.ReactNode; className?: string }) {
   return (
-    <div className={`retro-panel ${className}`}>{children}</div>
+    <div className={`border border-iron-border bg-iron-panel ${className}`}>{children}</div>
   );
 }
 
@@ -15,30 +15,29 @@ export function FormDashboard({ frame }: { frame: SkeletonFrame | null }) {
   const errors = frame?.form.errors ?? [];
 
   return (
-    <div className="flex h-full flex-col gap-3">
-      {/* Score ring */}
-      <RetroPanel className="flex flex-col items-center px-4 pt-4 pb-3">
+    <div className="flex h-full flex-col gap-4">
+      <Panel className="flex flex-col items-center p-5">
         <ScoreMeter score={score} />
-      </RetroPanel>
+      </Panel>
 
-      {/* Rep counter */}
-      <RetroPanel className="flex items-center justify-center">
+      <Panel className="flex items-center justify-center">
         <RepCounter reps={reps} />
-      </RetroPanel>
+      </Panel>
 
-      {/* Error callouts */}
-      <RetroPanel className="flex-1 px-4 py-3">
+      <Panel className="flex-1 p-5">
         <ErrorCallouts errors={errors} />
-      </RetroPanel>
+      </Panel>
 
-      {/* Status footer */}
-      <RetroPanel className="flex items-center justify-between px-4 py-2">
-        <div className="flex items-center gap-2 text-iron-accent text-xl">
-          <span className="animate-blink">█</span>
-          <span className="tracking-widest glow-sm">RECORDING</span>
+      <Panel className="flex items-center justify-between px-4 py-3">
+        <div className="flex items-center gap-2">
+          <span className="relative flex h-2.5 w-2.5">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-iron-accent opacity-75" />
+            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-iron-accent" />
+          </span>
+          <span className="text-[11px] tracking-[0.3em] font-semibold text-iron-muted">RECORDING</span>
         </div>
-        <span className="text-iron-muted text-xl tracking-widest">IRONFORM v0.1</span>
-      </RetroPanel>
+        <span className="font-mono text-[11px] text-iron-muted">IRONFORM v0.1</span>
+      </Panel>
     </div>
   );
 }
