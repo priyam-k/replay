@@ -92,7 +92,10 @@ class FormReport:
     score: int                              # 0-100
     errors: list[str]
     rep_count: int
-    phase: Literal["standing", "descending", "bottom", "ascending"] | None = None
+    # Free-form phase label; each exercise picks its own vocabulary.
+    # Bicep curl:  "rest" | "ascending" | "top" | "descending"
+    # Squat:       "standing" | "descending" | "bottom" | "ascending"
+    phase: str | None = None
     metrics: dict[str, float] = field(default_factory=dict)   # raw joint angles in degrees
 
 
