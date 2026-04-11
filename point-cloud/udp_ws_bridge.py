@@ -46,6 +46,9 @@ class ARKitUDPProtocol(asyncio.DatagramProtocol):
             message = json.dumps(payload, separators=(",", ":"))
             if self.state.clients:
                 asyncio.create_task(self._broadcast(message))
+        except json.JSONDecodeError as exc:
+            self.state.parse_errors += 1
+            print(f"JSON decode err: {exc}")
         except Exception as exc:
             self.state.parse_errors += 1
             print(f"parse err: {exc}")
