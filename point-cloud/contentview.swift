@@ -136,7 +136,8 @@ final class ARCoordinator: NSObject, ARSessionDelegate {
         let pt4 = simd_float4(worldPt.x, worldPt.y, worldPt.z, 1)
         let camPt = worldToCam * pt4
 
-        guard camPt.z < 0 else { return (255, 255, 255) }   // behind camera
+        // DEBUG: behind camera → bright GREEN
+        guard camPt.z < 0 else { return (0, 255, 0) }
         let depth = -camPt.z
 
         // Pinhole projection using intrinsics (in native sensor pixels).
@@ -156,8 +157,9 @@ final class ARCoordinator: NSObject, ARSessionDelegate {
         let px = Int(u)
         let py = Int(v)
 
+        // DEBUG: out-of-image-bounds → bright MAGENTA
         guard px >= 0, px < width, py >= 0, py < height else {
-            return (255, 255, 255)  // out of frame → white
+            return (255, 0, 255)
         }
 
         // Y plane: full resolution, 1 byte per pixel
