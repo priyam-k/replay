@@ -1,83 +1,45 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Skeleton3D, type RenderMode } from './components/Skeleton3D';
-import { FormDashboard } from './components/FormDashboard';
 import { useSkeletonFeed, type AxisLabel, type AxisRemaps } from './hooks/useSkeletonFeed';
-import { resolveSkeleton } from './defaultPose';
-import type { SkeletonFrame } from './types';
 
 function fmtTime(ms: number) {
   const s = Math.floor(ms / 1000);
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-function deg(rad: number) {
-  return Math.round((rad * 180) / Math.PI);
-}
-
-/** Check if this frame is driving the right arm (IMU arm mode). */
-function isArmMode(frame: SkeletonFrame | null): boolean {
-  if (!frame) return false;
-  return frame.activeJoints.includes('rightElbow') || frame.activeJoints.includes('rightWrist');
-}
-
-/** Derive angles from resolved joint positions. Adapts to arm vs leg mode. */
-function jointAngles(frame: SkeletonFrame | null) {
-  if (!frame) return { label1: 'HIP', v1: 0, label2: 'KNEE', v2: 0, label3: 'TRUNK', v3: 0 };
-  const j = resolveSkeleton(frame.joints);
-
-  if (isArmMode(frame)) {
-    // Arm angles: shoulder flexion + elbow flexion
-    const upperArm = [
-      j.rightElbow[0] - j.rightShoulder[0],
-      j.rightElbow[1] - j.rightShoulder[1],
-      j.rightElbow[2] - j.rightShoulder[2],
-    ];
-    const forearm = [
-      j.rightWrist[0] - j.rightElbow[0],
-      j.rightWrist[1] - j.rightElbow[1],
-      j.rightWrist[2] - j.rightElbow[2],
-    ];
-    // Shoulder angle: deviation from straight down (0° = arm at side)
-    const shoulderAngle = deg(Math.acos(
-      Math.max(-1, Math.min(1, -upperArm[1] / Math.hypot(upperArm[0], upperArm[1], upperArm[2])))
-    ));
-    // Elbow angle: angle between upper arm and forearm vectors
-    const dot = upperArm[0]*forearm[0] + upperArm[1]*forearm[1] + upperArm[2]*forearm[2];
-    const magU = Math.hypot(upperArm[0], upperArm[1], upperArm[2]);
-    const magF = Math.hypot(forearm[0], forearm[1], forearm[2]);
-    const elbowAngle = magU > 0 && magF > 0
-      ? deg(Math.acos(Math.max(-1, Math.min(1, dot / (magU * magF)))))
-      : 0;
-    return { label1: 'SHOULDER', v1: shoulderAngle, label2: 'ELBOW', v2: elbowAngle, label3: 'TRUNK', v3: 0 };
-  }
-
-  // Leg / squat angles (original)
-  const trunkVec = [j.chest[1] - j.hip[1], j.chest[2] - j.hip[2]];
-  const thighVec = [j.leftKnee[1] - j.leftHip[1], j.leftKnee[2] - j.leftHip[2]];
-  const shinVec = [j.leftAnkle[1] - j.leftKnee[1], j.leftAnkle[2] - j.leftKnee[2]];
-  const trunkAngle = Math.atan2(-trunkVec[1], trunkVec[0]);
-  const thighAngle = Math.atan2(-thighVec[1], -thighVec[0]);
-  const shinAngle = Math.atan2(-shinVec[1], -shinVec[0]);
-  return {
-    label1: 'HIP', v1: deg(Math.PI - (trunkAngle + Math.PI / 2) - thighAngle),
-    label2: 'KNEE', v2: deg(thighAngle - shinAngle),
-    label3: 'TRUNK', v3: deg(trunkAngle),
-  };
-}
-
 function App() {
-  const { frame, source, calibrate, axisRemaps, sendRemap } = useSkeletonFeed();
+  const { frame, source, calibrate, axisRemaps, sendRemap, calibrationProgress, sendMode } = useSkeletonFeed();
   const [showAxisConfig, setShowAxisConfig] = useState(false);
   const [startedAt] = useState(() => performance.now());
   const [now, setNow] = useState(() => performance.now());
   const [mode, setMode] = useState<RenderMode>('skeleton');
+  const [trackingMode, setTrackingMode] = useState<'arm' | 'leg'>('arm');
+
+  // Sync tracking mode from server frames
+  useEffect(() => {
+    if (frame?.tracking_mode) setTrackingMode(frame.tracking_mode);
+  }, [frame?.tracking_mode]);
+
+  const handleTrackingMode = useCallback((m: 'arm' | 'leg') => {
+    setTrackingMode(m);
+    sendMode(m);
+  }, [sendMode]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(performance.now()), 500);
     return () => clearInterval(id);
   }, []);
 
-  const angles = jointAngles(frame);
+  // Keyboard shortcut: R to recalibrate
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.key === 'r' || e.key === 'R') calibrate();
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [calibrate]);
+
   const activeCount = frame?.activeJoints.length ?? 0;
 
   return (
@@ -92,12 +54,12 @@ function App() {
         </div>
         <div className="flex items-center gap-3">
           <ModeToggle mode={mode} onChange={setMode} />
+          <TrackingModeToggle mode={trackingMode} onChange={handleTrackingMode} />
           <div
-            className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.25em] ${
-              source === 'ws'
+            className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.25em] ${source === 'ws'
                 ? 'border-iron-good/50 bg-iron-good/10 text-iron-good'
                 : 'border-iron-warn/50 bg-iron-warn/10 text-iron-warn'
-            }`}
+              }`}
           >
             <span className="h-1.5 w-1.5 rounded-full bg-current" />
             {source === 'ws' ? 'CONNECTED' : 'MOCK FEED'}
@@ -111,15 +73,14 @@ function App() {
         <span className="text-[11px] font-semibold tracking-[0.25em] text-iron-muted">IMU STATUS</span>
         {(['IMU_1', 'IMU_2', 'IMU_3'] as const).map((name) => {
           const connected = frame?.imu_status?.[name] ?? false;
-          const label = name === 'IMU_1' ? 'CHEST' : name === 'IMU_2' ? 'UPPER ARM' : 'FOREARM';
+          const label = frame?.imu_labels?.[name] ?? name;
           return (
             <div
               key={name}
-              className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.15em] ${
-                connected
+              className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.15em] ${connected
                   ? 'border-iron-good/50 bg-iron-good/10 text-iron-good'
                   : 'border-iron-bad/50 bg-iron-bad/10 text-iron-bad'
-              }`}
+                }`}
             >
               <span className={`h-2 w-2 rounded-full ${connected ? 'bg-iron-good animate-pulse' : 'bg-iron-bad'}`} />
               {name} — {label} {connected ? 'ON' : 'OFF'}
@@ -127,29 +88,47 @@ function App() {
           );
         })}
         <div className="ml-auto flex items-center gap-3">
-          <div
-            className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.15em] ${
-              frame?.calibrated
-                ? 'border-iron-good/50 bg-iron-good/10 text-iron-good'
-                : 'border-iron-warn/50 bg-iron-warn/10 text-iron-warn'
-            }`}
+          {/* Calibration status with progress bar */}
+          <div className="relative flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.15em] overflow-hidden"
+            style={{
+              borderColor: frame?.calibrated
+                ? 'rgba(34,211,154,0.5)'
+                : 'rgba(251,191,36,0.5)',
+              backgroundColor: frame?.calibrated
+                ? 'rgba(34,211,154,0.1)'
+                : 'rgba(251,191,36,0.1)',
+              color: frame?.calibrated ? '#22d39a' : '#fbbf24',
+            }}
           >
-            <span className={`h-2 w-2 rounded-full ${frame?.calibrated ? 'bg-iron-good' : 'bg-iron-warn animate-pulse'}`} />
-            {frame?.calibrated ? 'CALIBRATED' : 'NOT CALIBRATED'}
+            {calibrationProgress > 0 && calibrationProgress < 1 && (
+              <div
+                className="absolute left-0 top-0 h-full bg-iron-warn/20 transition-all duration-200"
+                style={{ width: `${calibrationProgress * 100}%` }}
+              />
+            )}
+            <span className={`relative z-10 h-2 w-2 rounded-full ${
+              frame?.calibrated ? 'bg-iron-good' : 'bg-iron-warn animate-pulse'
+            }`} />
+            <span className="relative z-10">
+              {calibrationProgress > 0 && calibrationProgress < 1
+                ? `CALIBRATING ${Math.round(calibrationProgress * 100)}%`
+                : frame?.calibrated ? 'CALIBRATED' : 'NOT CALIBRATED'}
+            </span>
           </div>
           <button
             onClick={calibrate}
-            className="border border-iron-accent bg-iron-accent/10 px-4 py-1 text-[11px] font-semibold tracking-[0.25em] text-iron-accent transition-colors hover:bg-iron-accent/20 active:bg-iron-accent/30"
+            disabled={calibrationProgress > 0 && calibrationProgress < 1}
+            className="border border-iron-accent bg-iron-accent/10 px-4 py-1 text-[11px] font-semibold tracking-[0.25em] text-iron-accent transition-colors hover:bg-iron-accent/20 active:bg-iron-accent/30 disabled:opacity-40 disabled:cursor-not-allowed"
+            title="Press R to recalibrate"
           >
-            CALIBRATE
+            {calibrationProgress > 0 && calibrationProgress < 1 ? 'HOLD T-POSE...' : 'CALIBRATE'}
           </button>
           <button
             onClick={() => setShowAxisConfig((v) => !v)}
-            className={`border px-4 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${
-              showAxisConfig
+            className={`border px-4 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${showAxisConfig
                 ? 'border-iron-accent bg-iron-accent/20 text-iron-accent'
                 : 'border-iron-border bg-iron-bg text-iron-muted hover:text-iron-text'
-            }`}
+              }`}
           >
             AXIS CONFIG
           </button>
@@ -161,22 +140,42 @@ function App() {
         <AxisConfigPanel remaps={axisRemaps} onRemap={sendRemap} />
       )}
 
-      {/* Main */}
-      <main className="grid min-h-0 flex-1 grid-cols-[2fr_1fr] gap-4">
-        <section className="relative border border-iron-border bg-iron-panel">
+      {/* Euler Angles Readout */}
+      {frame?.euler_angles && (
+        <div className="mb-4 flex items-center gap-4 border border-iron-border bg-iron-panel px-5 py-2">
+          <span className="text-[11px] font-semibold tracking-[0.25em] text-iron-muted">EULER °</span>
+          {(['IMU_1', 'IMU_2', 'IMU_3'] as const).map((name) => {
+            const euler = frame.euler_angles?.[name];
+            const label = frame.imu_labels?.[name] ?? name;
+            return (
+              <div
+                key={name}
+                className="flex items-center gap-3 border border-iron-border bg-iron-bg px-3 py-1"
+              >
+                <span className="text-[10px] font-semibold tracking-[0.1em] text-iron-muted w-16">{label}</span>
+                <span className="font-mono text-[11px] text-iron-text tabular-nums">
+                  R<span className="text-iron-accent">{euler?.roll?.toFixed(1).padStart(7) ?? '---'}</span>
+                </span>
+                <span className="font-mono text-[11px] text-iron-text tabular-nums">
+                  P<span className="text-iron-accent">{euler?.pitch?.toFixed(1).padStart(7) ?? '---'}</span>
+                </span>
+                <span className="font-mono text-[11px] text-iron-text tabular-nums">
+                  Y<span className="text-iron-accent">{euler?.yaw?.toFixed(1).padStart(7) ?? '---'}</span>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Main — full-width 3D viewer */}
+      <main className="min-h-0 flex-1">
+        <section className="relative h-full border border-iron-border bg-iron-panel">
           <div className="pointer-events-none absolute left-4 top-3 z-10 flex items-center gap-3 text-[11px] tracking-[0.3em] text-iron-muted">
             <span>SKELETON</span>
             <span className="text-iron-good/80">● {activeCount} TRACKED</span>
           </div>
           <Skeleton3D frame={frame} mode={mode} />
-          <div className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-4 font-mono text-[12px]">
-            <AngleReadout label={angles.label1} value={angles.v1} />
-            <AngleReadout label={angles.label2} value={angles.v2} />
-            <AngleReadout label={angles.label3} value={angles.v3} />
-          </div>
-        </section>
-        <section className="min-h-0">
-          <FormDashboard frame={frame} />
         </section>
       </main>
     </div>
@@ -188,9 +187,8 @@ function ModeToggle({ mode, onChange }: { mode: RenderMode; onChange: (m: Render
     <button
       key={m}
       onClick={() => onChange(m)}
-      className={`px-3 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${
-        mode === m ? 'bg-iron-accent text-white' : 'text-iron-muted hover:text-iron-text'
-      }`}
+      className={`px-3 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${mode === m ? 'bg-iron-accent text-white' : 'text-iron-muted hover:text-iron-text'
+        }`}
     >
       {label}
     </button>
@@ -203,16 +201,26 @@ function ModeToggle({ mode, onChange }: { mode: RenderMode; onChange: (m: Render
   );
 }
 
-function AngleReadout({ label, value }: { label: string; value: number }) {
+function TrackingModeToggle({ mode, onChange }: { mode: 'arm' | 'leg'; onChange: (m: 'arm' | 'leg') => void }) {
+  const btn = (m: 'arm' | 'leg', label: string) => (
+    <button
+      key={m}
+      onClick={() => onChange(m)}
+      className={`px-3 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${mode === m ? 'bg-iron-good text-white' : 'text-iron-muted hover:text-iron-text'
+        }`}
+    >
+      {label}
+    </button>
+  );
   return (
-    <div className="border border-iron-border bg-iron-bg/80 px-3 py-2 backdrop-blur">
-      <div className="text-[9px] tracking-[0.25em] text-iron-muted">{label}</div>
-      <div className="tabular-nums text-iron-text">{value}°</div>
+    <div className="flex border border-iron-border bg-iron-bg">
+      {btn('arm', 'ARM')}
+      {btn('leg', 'LEG')}
     </div>
   );
 }
 
-const AXIS_OPTIONS: AxisLabel[] = ['+X', '-X', '+Y', '-Y', '+Z', '-Z'];
+const AXIS_OPTIONS: AxisLabel[] = ['+X', '-X', '+Y', '-Y', '+Z', '-Z', '0'];
 const IMU_LABELS: Record<string, string> = {
   IMU_1: 'CHEST',
   IMU_2: 'UPPER ARM',

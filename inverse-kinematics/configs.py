@@ -20,6 +20,7 @@ def create_arm_config() -> KinematicConfig:
             └── upper_arm
                 └── forearm
     
+    Rest pose is T-POSE: arms extended horizontally to the right.
     Each segment should have 1 IMU sensor.
     """
     config = KinematicConfig()
@@ -51,14 +52,14 @@ def create_arm_config() -> KinematicConfig:
             parent="shoulder",
             bone_length=0.30,  # Shoulder to elbow
             has_sensor=True,  # IMU_2 — upper arm sensor
-            rest_direction=[0.0, -1.0, 0.0]  # Downward at rest
+            rest_direction=[1.0, 0.0, 0.0]  # Horizontal right (T-pose)
         ),
         "forearm": JointConfig(
             name="forearm",
             parent="upper_arm",
             bone_length=0.25,  # Elbow to wrist
             has_sensor=True,  # IMU_3 — forearm sensor
-            rest_direction=[0.0, -1.0, 0.0]  # Downward at rest
+            rest_direction=[1.0, 0.0, 0.0]  # Horizontal right (T-pose)
         ),
     }
     
@@ -202,6 +203,67 @@ def create_full_body_config() -> KinematicConfig:
     return config
 
 
+def create_leg_config() -> KinematicConfig:
+    """
+    3-sensor leg configuration: chest, upper_leg (thigh), lower_leg (shin).
+    
+    Hierarchy:
+        root (hip)
+        ├── chest
+        └── left_hip
+            └── upper_leg
+                └── lower_leg
+    
+    Rest pose is STANDING UPRIGHT: legs straight down.
+    Calibration pose: stand straight with legs together.
+    Each segment should have 1 IMU sensor.
+    """
+    config = KinematicConfig()
+    
+    config.joints = {
+        "root": JointConfig(
+            name="root",
+            parent=None,
+            bone_length=0.0,
+            has_sensor=False  # Fixed hip anchor
+        ),
+        "chest": JointConfig(
+            name="chest",
+            parent="root",
+            bone_length=0.28,  # Hip to chest
+            has_sensor=True,  # IMU_1 — chest sensor
+            rest_direction=[0.0, 1.0, 0.0]  # Upward (torso)
+        ),
+        "left_hip": JointConfig(
+            name="left_hip",
+            parent="root",
+            bone_length=0.10,  # Hip center to hip joint
+            has_sensor=False,
+            rest_direction=[-1.0, 0.0, 0.0]  # Lateral left
+        ),
+        "upper_leg": JointConfig(
+            name="upper_leg",
+            parent="left_hip",
+            bone_length=0.45,  # Hip to knee
+            has_sensor=True,  # IMU_2 — thigh sensor
+            rest_direction=[0.0, -1.0, 0.0]  # Straight down (standing)
+        ),
+        "lower_leg": JointConfig(
+            name="lower_leg",
+            parent="upper_leg",
+            bone_length=0.45,  # Knee to ankle
+            has_sensor=True,  # IMU_3 — shin sensor
+            rest_direction=[0.0, -1.0, 0.0]  # Straight down (standing)
+        ),
+    }
+    
+    config.root_position = np.array([0.0, 0.0, 0.0])
+    config.validate()
+    
+    return config
+
+
 # Singleton instances for convenience
 ARM_CONFIG = create_arm_config()
+LEG_CONFIG = create_leg_config()
 FULL_BODY_CONFIG = create_full_body_config()

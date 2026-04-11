@@ -130,7 +130,7 @@ axis_remaps: Dict[str, list] = {
     "IMU_3": [[1, 0], [1, 1], [1, 2]],    # forearm: default (adjust via UI)
 }
 
-AXIS_LABELS = {"+X": [1, 0], "-X": [-1, 0], "+Y": [1, 1], "-Y": [-1, 1], "+Z": [1, 2], "-Z": [-1, 2]}
+AXIS_LABELS = {"+X": [1, 0], "-X": [-1, 0], "+Y": [1, 1], "-Y": [-1, 1], "+Z": [1, 2], "-Z": [-1, 2], "0": [0, 0]}
 
 
 def apply_remap(raw: np.ndarray, remap: list) -> np.ndarray:
@@ -440,7 +440,7 @@ def get_remap_labels() -> Dict[str, list]:
     reverse = {tuple(v): k for k, v in AXIS_LABELS.items()}
     result = {}
     for imu_name, remap in axis_remaps.items():
-        result[imu_name] = [reverse.get(tuple(r), "+X") for r in remap]
+        result[imu_name] = [reverse.get(tuple(r), "0" if r[0] == 0 else "+X") for r in remap]
     return result
 
 

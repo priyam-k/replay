@@ -17,6 +17,10 @@ unsigned long microsPerReading = 50000; // 20 Hz
 unsigned long microsPrevious;
 bool wasConnected = false;
 
+// Watchdog: if no successful BLE send in this many micros, force re-advertise
+unsigned long lastSuccessfulSend = 0;
+const unsigned long BLE_TIMEOUT_US = 5000000; // 5 seconds
+
 void setup() {
   CurieIMU.begin();
   CurieIMU.setGyroRange(250);
@@ -30,10 +34,17 @@ void setup() {
   BLE.begin();
   BLE.setLocalName(DEVICE_NAME);
   BLE.setDeviceName(DEVICE_NAME);
+
+  // Request faster connection interval (7.5ms–30ms) for lower latency
+  // Default is often 30–50ms which can cause buffering issues
+  BLE.setConnectionInterval(6, 24); // units of 1.25ms → 7.5ms to 30ms
+
   BLE.setAdvertisedService(imuService);
   imuService.addCharacteristic(imuChar);
   BLE.addService(imuService);
   BLE.advertise();
+
+  lastSuccessfulSend = micros();
 }
 
 void loop() {
@@ -59,9 +70,19 @@ void loop() {
 
       if (imuChar.setValue((unsigned char*)&payload, sizeof(payload))) {
         payload.sequence_num++;
+        lastSuccessfulSend = microsNow;
       }
 
       microsPrevious += microsPerReading; // additive timing, no drift
+    }
+
+    // Watchdog: if we haven't successfully sent in 5s, connection is stale
+    if (microsNow - lastSuccessfulSend > BLE_TIMEOUT_US) {
+      // Force disconnect and re-advertise
+      wasConnected = false;
+      payload.sequence_num = 0;
+      BLE.advertise();
+      lastSuccessfulSend = micros();
     }
   } else {
     if (wasConnected) {
@@ -70,5 +91,6 @@ void loop() {
       payload.sequence_num = 0;
       BLE.advertise();
     }
+    // Keep polling while disconnected so we pick up new connections quickly
   }
 }

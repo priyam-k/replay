@@ -170,34 +170,15 @@ function SkeletonRig({
 }) {
   const { pos, activeSet } = useSmoothed(frame);
 
-  const trunkBad = frame.form.errors.some((e) => e.toLowerCase().includes('lean'));
-  const kneeBad = frame.form.errors.some(
-    (e) => e.toLowerCase().includes('valgus') || e.toLowerCase().includes('caving'),
-  );
-  const depthBad = frame.form.errors.some((e) => e.toLowerCase().includes('parallel'));
-
   const good = '#22d39a';
-  const bad = '#ff3b3b';
   const figureColor = '#9aa0ae';
 
-  const boneColor = (a: JointName, b: JointName) => {
-    if (mode === 'figure') return figureColor;
-    if ((a === 'hip' && b === 'chest') || (a === 'chest' && b === 'neck')) {
-      return trunkBad ? bad : good;
-    }
-    if (
-      (a === 'leftHip' && b === 'leftKnee') ||
-      (a === 'rightHip' && b === 'rightKnee')
-    ) {
-      return depthBad ? bad : good;
-    }
-    return good;
+  const boneColor = (_a: JointName, _b: JointName) => {
+    return mode === 'figure' ? figureColor : good;
   };
 
-  const jointColor = (name: JointName) => {
-    if (mode === 'figure') return figureColor;
-    if ((name === 'leftKnee' || name === 'rightKnee') && kneeBad) return bad;
-    return '#ff3b3b';
+  const jointColor = (_name: JointName) => {
+    return mode === 'figure' ? figureColor : '#ff3b3b';
   };
 
   // Segment radii per bone, thicker in figure mode

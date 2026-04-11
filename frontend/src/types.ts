@@ -25,13 +25,16 @@ export interface SkeletonFrame {
   joints: JointMap;
   /** Which joints have live sensor data this frame. Everything else is rigidly inferred from the rest pose. */
   activeJoints: JointName[];
-  form: {
-    score: number;
-    errors: string[];
-    rep_count: number;
-  };
   /** BLE connection status per IMU device. */
   imu_status?: Record<string, boolean>;
   /** Whether T-pose calibration has been captured. */
   calibrated?: boolean;
+  /** Calibration progress 0→1 during averaging window. */
+  calibration_progress?: number;
+  /** Per-IMU Euler angles (roll, pitch, yaw) in degrees. */
+  euler_angles?: Record<string, { roll: number; pitch: number; yaw: number }>;
+  /** Current tracking mode: 'arm' or 'leg'. */
+  tracking_mode?: 'arm' | 'leg';
+  /** Per-IMU human-readable labels for the current mode. */
+  imu_labels?: Record<string, string>;
 }
