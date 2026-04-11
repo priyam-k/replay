@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { SkeletonFrame } from '../types';
+import type { JointName, SkeletonFrame, Vec3 } from '../types';
+import { REST_WORLD } from '../defaultPose';
 
-const THIGH = 0.45;
-const SHIN = 0.45;
-const TORSO = 0.55;
+const THIGH_LEN = 0.45;
+const SHIN_LEN = 0.45;
+const TORSO_LEN = 0.55;
 
 const POSSIBLE_ERRORS = [
   'knees caving inward',
@@ -12,35 +13,45 @@ const POSSIBLE_ERRORS = [
   'heels lifting',
 ];
 
+/** The joints a 3-sensor setup (chest + left thigh + left shin) can drive. */
+const MOCK_ACTIVE: JointName[] = ['hip', 'chest', 'leftHip', 'leftKnee', 'leftAnkle'];
+
 function squatFrame(t: number, repCount: number, errors: string[]): SkeletonFrame {
-  // t in [0, 1] cycles a squat: stand → bottom → stand
-  const phase = (Math.sin(t * Math.PI * 2 - Math.PI / 2) + 1) / 2; // 0..1..0
+  // t ∈ [0,1); phase ∈ [0,1,0] — sine ramp from stand → bottom → stand
+  const phase = (Math.sin(t * Math.PI * 2 - Math.PI / 2) + 1) / 2;
   const thighAngle = phase * 1.4; // radians from vertical
   const shinAngle = -phase * 0.6;
+  const trunkAngle = phase * 0.5; // forward lean
 
-  const hip: [number, number, number] = [0, 1.0 - phase * 0.35, 0];
-  const knee: [number, number, number] = [
-    hip[0] + THIGH * Math.sin(thighAngle),
-    hip[1] - THIGH * Math.cos(thighAngle),
-    0,
-  ];
-  const ankle: [number, number, number] = [
-    knee[0] + SHIN * Math.sin(shinAngle),
-    knee[1] - SHIN * Math.cos(shinAngle),
-    0,
-  ];
-  const trunkAngle = phase * 0.5;
-  const shoulder: [number, number, number] = [
-    hip[0] - TORSO * Math.sin(trunkAngle),
-    hip[1] + TORSO * Math.cos(trunkAngle),
-    0,
+  // Hip root descends
+  const hipY = REST_WORLD.hip[1] - phase * 0.35;
+  const hip: Vec3 = [0, hipY, 0];
+
+  // Chest is hip + rotated torso vector (forward lean pitches chest forward on +Z)
+  const chest: Vec3 = [
+    hip[0],
+    hip[1] + TORSO_LEN * Math.cos(trunkAngle),
+    hip[2] + TORSO_LEN * Math.sin(trunkAngle),
   ];
 
-  const depthOk = hip[1] < knee[1] + 0.05;
-  const score = Math.max(40, 100 - errors.length * 15 - (depthOk ? 0 : 10));
+  // Left-leg kinematic chain
+  const leftHip: Vec3 = [hip[0] - 0.1, hip[1], hip[2]];
+  const leftKnee: Vec3 = [
+    leftHip[0],
+    leftHip[1] - THIGH_LEN * Math.cos(thighAngle),
+    leftHip[2] + THIGH_LEN * Math.sin(thighAngle),
+  ];
+  const leftAnkle: Vec3 = [
+    leftKnee[0],
+    leftKnee[1] - SHIN_LEN * Math.cos(shinAngle),
+    leftKnee[2] + SHIN_LEN * Math.sin(shinAngle),
+  ];
+
+  const score = Math.max(40, 100 - errors.length * 15);
 
   return {
-    joints: { hip, knee, ankle, shoulder },
+    joints: { hip, chest, leftHip, leftKnee, leftAnkle },
+    activeJoints: MOCK_ACTIVE,
     form: { score, errors, rep_count: repCount },
   };
 }
@@ -59,16 +70,12 @@ export function useMockFeed(): SkeletonFrame | null {
       const elapsed = performance.now() - startRef.current;
       const t = (elapsed % CYCLE_MS) / CYCLE_MS;
 
-      // rep counter: bump each time t wraps past 0
       if (t < lastPhaseRef.current) {
         repRef.current += 1;
-        // rotate in/out a fake error on each rep
-        if (repRef.current % 2 === 0) {
-          const err = POSSIBLE_ERRORS[repRef.current % POSSIBLE_ERRORS.length];
-          errorsRef.current = [err];
-        } else {
-          errorsRef.current = [];
-        }
+        errorsRef.current =
+          repRef.current % 2 === 0
+            ? [POSSIBLE_ERRORS[repRef.current % POSSIBLE_ERRORS.length]]
+            : [];
       }
       lastPhaseRef.current = t;
 
