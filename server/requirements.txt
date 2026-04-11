@@ -1,0 +1,4 @@
+numpy>=1.26
+scipy>=1.11
+bleak>=0.22
+websockets>=12
