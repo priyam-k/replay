@@ -31,3 +31,11 @@ export interface SkeletonFrame {
     rep_count: number;
   };
 }
+
+export interface RecordedFrame {
+  frame: SkeletonFrame;
+  /** performance.now() timestamp at the time of capture */
+  t: number;
+}
+
+export type Recording = RecordedFrame[];

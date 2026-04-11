@@ -7,12 +7,58 @@ import { BONES, JOINT_ORDER, resolveSkeleton } from '../defaultPose';
 
 export type RenderMode = 'skeleton' | 'figure';
 
-const ALPHA = 0.35; // EMA smoothing per frame
-
+const ALPHA = 0.35;
 type Smoothed = Record<JointName, THREE.Vector3>;
-
 const UP = new THREE.Vector3(0, 1, 0);
 
+// ── Colors ────────────────────────────────────────────────────────────────────
+const SKEL_GOOD = '#22d39a';
+const SKEL_BAD  = '#ff3b3b';
+const FIG_BODY  = '#4a6a9a';   // athletic blue-gray
+const FIG_SKIN  = '#c8a882';   // head / skin tone
+
+// ── Figure mode per-bone [topRadius, bottomRadius] ────────────────────────────
+// topRadius    → distal end  (toward child joint, +Y after rotation)
+// bottomRadius → proximal end (toward parent joint, -Y after rotation)
+// Limbs taper from wide at the body toward narrow at the extremity.
+const FIG_BONE_R: Partial<Record<string, [number, number]>> = {
+  'hip-chest':               [0.14,  0.11],  // torso: chest wider than hip
+  'chest-neck':              [0.050, 0.060],
+  'chest-leftShoulder':      [0.055, 0.068],
+  'chest-rightShoulder':     [0.055, 0.068],
+  'leftShoulder-leftElbow':  [0.042, 0.058], // upper arm
+  'rightShoulder-rightElbow':[0.042, 0.058],
+  'leftElbow-leftWrist':     [0.032, 0.042], // forearm
+  'rightElbow-rightWrist':   [0.032, 0.042],
+  'hip-leftHip':             [0.068, 0.068], // pelvis lateral
+  'hip-rightHip':            [0.068, 0.068],
+  'leftHip-leftKnee':        [0.068, 0.088], // thigh: wide at hip
+  'rightHip-rightKnee':      [0.068, 0.088],
+  'leftKnee-leftAnkle':      [0.052, 0.068], // shin: wide at knee
+  'rightKnee-rightAnkle':    [0.052, 0.068],
+};
+
+// ── Figure mode joint-cap sphere radii ────────────────────────────────────────
+// A sphere at every joint hides the seam between adjacent tapered segments.
+const FIG_JOINT_R: Partial<Record<JointName, number>> = {
+  hip:           0.080,
+  chest:         0.100,
+  neck:          0.050,
+  leftShoulder:  0.065,
+  rightShoulder: 0.065,
+  leftElbow:     0.050,
+  rightElbow:    0.050,
+  leftWrist:     0.038,
+  rightWrist:    0.038,
+  leftHip:       0.080,
+  rightHip:      0.080,
+  leftKnee:      0.068,
+  rightKnee:     0.068,
+  leftAnkle:     0.052,
+  rightAnkle:    0.052,
+};
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
 function orientBetween(mesh: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3) {
   const dir = new THREE.Vector3().subVectors(b, a);
   const len = dir.length();
@@ -22,119 +68,85 @@ function orientBetween(mesh: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3)
   return len;
 }
 
+// ── Primitives ────────────────────────────────────────────────────────────────
+
+/** Tapered cylinder segment between two world-space points. */
 function Segment({
-  a,
-  b,
-  radius,
-  color,
-  active,
-  emissive = 0.3,
+  a, b, topR, bottomR, color, active, emissive = 0.3,
 }: {
-  a: THREE.Vector3;
-  b: THREE.Vector3;
-  radius: number;
-  color: string;
-  active: boolean;
-  emissive?: number;
+  a: THREE.Vector3; b: THREE.Vector3;
+  topR: number; bottomR: number;
+  color: string; active: boolean; emissive?: number;
 }) {
   const ref = useRef<THREE.Mesh>(null);
-  useFrame(() => {
-    if (ref.current) orientBetween(ref.current, a, b);
-  });
+  useFrame(() => { if (ref.current) orientBetween(ref.current, a, b); });
   return (
     <mesh ref={ref}>
-      <cylinderGeometry args={[radius, radius, 1, 14]} />
+      <cylinderGeometry args={[topR, bottomR, 1, 16]} />
       <meshStandardMaterial
-        color={color}
-        metalness={0.35}
-        roughness={0.45}
-        emissive={color}
-        emissiveIntensity={active ? emissive : 0}
-        opacity={active ? 1 : 0.35}
-        transparent={!active}
+        color={color} metalness={0.1} roughness={0.65}
+        emissive={color} emissiveIntensity={active ? emissive : 0}
+        opacity={active ? 1 : 0.35} transparent={!active}
       />
     </mesh>
   );
 }
 
-function Joint({
-  p,
-  radius,
-  color,
-  active,
-}: {
-  p: THREE.Vector3;
-  radius: number;
-  color: string;
-  active: boolean;
+/** Sphere cap placed at a joint to smooth seams between adjacent segments. */
+function JointCap({ p, radius, color, active }: {
+  p: THREE.Vector3; radius: number; color: string; active: boolean;
 }) {
   const ref = useRef<THREE.Mesh>(null);
-  useFrame(() => {
-    ref.current?.position.copy(p);
-  });
+  useFrame(() => { ref.current?.position.copy(p); });
+  return (
+    <mesh ref={ref}>
+      <sphereGeometry args={[radius, 16, 12]} />
+      <meshStandardMaterial
+        color={color} metalness={0.1} roughness={0.65}
+        emissive={color} emissiveIntensity={active ? 0.18 : 0}
+        opacity={active ? 1 : 0.35} transparent={!active}
+      />
+    </mesh>
+  );
+}
+
+/** Skeleton-mode joint indicator. */
+function Joint({ p, radius, color, active }: {
+  p: THREE.Vector3; radius: number; color: string; active: boolean;
+}) {
+  const ref = useRef<THREE.Mesh>(null);
+  useFrame(() => { ref.current?.position.copy(p); });
   return (
     <mesh ref={ref}>
       <sphereGeometry args={[radius, 20, 20]} />
       <meshStandardMaterial
-        color={color}
-        emissive={color}
+        color={color} emissive={color}
         emissiveIntensity={active ? 0.6 : 0}
-        opacity={active ? 1 : 0.35}
-        transparent={!active}
+        opacity={active ? 1 : 0.35} transparent={!active}
       />
     </mesh>
   );
 }
 
-function Head({ p, radius, active }: { p: THREE.Vector3; radius: number; active: boolean }) {
+/** Head — skin-toned in figure mode, pale in skeleton mode. */
+function Head({ p, radius, active, skinTone }: {
+  p: THREE.Vector3; radius: number; active: boolean; skinTone: boolean;
+}) {
   const ref = useRef<THREE.Mesh>(null);
-  useFrame(() => {
-    ref.current?.position.copy(p);
-  });
+  useFrame(() => { ref.current?.position.copy(p); });
+  const color = skinTone ? FIG_SKIN : '#c8ccd6';
   return (
     <mesh ref={ref}>
       <sphereGeometry args={[radius, 24, 24]} />
       <meshStandardMaterial
-        color="#c8ccd6"
-        metalness={0.2}
-        roughness={0.5}
-        opacity={active ? 1 : 0.4}
-        transparent={!active}
+        color={color} metalness={skinTone ? 0 : 0.2} roughness={skinTone ? 0.8 : 0.5}
+        opacity={active ? 1 : 0.4} transparent={!active}
       />
     </mesh>
   );
 }
 
-function Torso({
-  hip,
-  chest,
-  active,
-}: {
-  hip: THREE.Vector3;
-  chest: THREE.Vector3;
-  active: boolean;
-}) {
-  const ref = useRef<THREE.Mesh>(null);
-  useFrame(() => {
-    if (!ref.current) return;
-    const len = orientBetween(ref.current, hip, chest);
-    ref.current.scale.set(1, len, 1);
-  });
-  return (
-    <mesh ref={ref}>
-      {/* box scaled on Y between hip and chest; width/depth give slab volume */}
-      <boxGeometry args={[0.32, 1, 0.18]} />
-      <meshStandardMaterial
-        color="#b0b6c2"
-        metalness={0.2}
-        roughness={0.55}
-        opacity={active ? 1 : 0.4}
-        transparent={!active}
-      />
-    </mesh>
-  );
-}
-
+// ── Smoothing ─────────────────────────────────────────────────────────────────
 function useSmoothed(frame: SkeletonFrame | null): { pos: Smoothed; activeSet: Set<JointName> } {
   const smooth = useMemo<Smoothed>(() => {
     const out = {} as Smoothed;
@@ -157,106 +169,99 @@ function useSmoothed(frame: SkeletonFrame | null): { pos: Smoothed; activeSet: S
   return { pos: smooth, activeSet };
 }
 
-function isBoneActive(a: JointName, b: JointName, activeSet: Set<JointName>) {
-  return activeSet.has(a) && activeSet.has(b);
+function isBoneActive(a: JointName, b: JointName, s: Set<JointName>) {
+  return s.has(a) && s.has(b);
 }
 
-function SkeletonRig({
-  frame,
-  mode,
-}: {
-  frame: SkeletonFrame;
-  mode: RenderMode;
-}) {
+// ── Rig ───────────────────────────────────────────────────────────────────────
+function SkeletonRig({ frame, mode }: { frame: SkeletonFrame; mode: RenderMode }) {
   const { pos, activeSet } = useSmoothed(frame);
 
   const trunkBad = frame.form.errors.some((e) => e.toLowerCase().includes('lean'));
-  const kneeBad = frame.form.errors.some(
+  const kneeBad  = frame.form.errors.some(
     (e) => e.toLowerCase().includes('valgus') || e.toLowerCase().includes('caving'),
   );
   const depthBad = frame.form.errors.some((e) => e.toLowerCase().includes('parallel'));
 
-  const good = '#22d39a';
-  const bad = '#ff3b3b';
-  const figureColor = '#9aa0ae';
+  // ── Figure mode ──────────────────────────────────────────────────────────
+  if (mode === 'figure') {
+    return (
+      <>
+        <Head p={pos.head} radius={0.11} active={activeSet.has('head')} skinTone />
 
-  const boneColor = (a: JointName, b: JointName) => {
-    if (mode === 'figure') return figureColor;
-    if ((a === 'hip' && b === 'chest') || (a === 'chest' && b === 'neck')) {
-      return trunkBad ? bad : good;
-    }
-    if (
-      (a === 'leftHip' && b === 'leftKnee') ||
-      (a === 'rightHip' && b === 'rightKnee')
-    ) {
-      return depthBad ? bad : good;
-    }
-    return good;
-  };
+        {/* Tapered limb segments */}
+        {BONES.map(([a, b]) => {
+          if (a === 'neck' && b === 'head') return null; // head sphere covers the gap
+          const key = `${a}-${b}`;
+          const [topR, bottomR] = FIG_BONE_R[key] ?? [0.04, 0.04];
+          return (
+            <Segment
+              key={key}
+              a={pos[a]} b={pos[b]}
+              topR={topR} bottomR={bottomR}
+              color={FIG_BODY}
+              active={isBoneActive(a, b, activeSet)}
+              emissive={0.15}
+            />
+          );
+        })}
 
-  const jointColor = (name: JointName) => {
-    if (mode === 'figure') return figureColor;
-    if ((name === 'leftKnee' || name === 'rightKnee') && kneeBad) return bad;
-    return '#ff3b3b';
-  };
-
-  // Segment radii per bone, thicker in figure mode
-  const limbRadius = mode === 'figure' ? 0.075 : 0.025;
-  const jointRadius = mode === 'figure' ? 0.055 : 0.05;
-
-  return (
-    <>
-      {/* Head — sphere in both modes, bigger in figure */}
-      <Head
-        p={pos.head}
-        radius={mode === 'figure' ? 0.12 : 0.07}
-        active={activeSet.has('head')}
-      />
-
-      {/* Torso slab in figure mode; in skeleton mode the hip→chest cylinder is drawn by the BONES loop */}
-      {mode === 'figure' && (
-        <Torso hip={pos.hip} chest={pos.chest} active={activeSet.has('hip') && activeSet.has('chest')} />
-      )}
-
-      {BONES.map(([a, b]) => {
-        // Skip the hip→chest bone in figure mode — the Torso slab replaces it
-        if (mode === 'figure' && a === 'hip' && b === 'chest') return null;
-        // Skip neck→head in figure mode — head sphere swallows it
-        if (mode === 'figure' && a === 'neck' && b === 'head') return null;
-        return (
-          <Segment
-            key={`${a}-${b}`}
-            a={pos[a]}
-            b={pos[b]}
-            radius={limbRadius}
-            color={boneColor(a, b)}
-            active={isBoneActive(a, b, activeSet)}
-          />
-        );
-      })}
-
-      {/* Joint spheres only in skeleton mode */}
-      {mode === 'skeleton' &&
-        JOINT_ORDER.filter((n) => n !== 'head').map((name) => (
-          <Joint
+        {/* Joint caps — smooth every seam */}
+        {(Object.entries(FIG_JOINT_R) as [JointName, number][]).map(([name, r]) => (
+          <JointCap
             key={name}
-            p={pos[name]}
-            radius={jointRadius}
-            color={jointColor(name)}
+            p={pos[name]} radius={r}
+            color={FIG_BODY}
             active={activeSet.has(name)}
           />
         ))}
+      </>
+    );
+  }
+
+  // ── Skeleton mode ────────────────────────────────────────────────────────
+  const skelBoneColor = (a: JointName, b: JointName) => {
+    if ((a === 'hip' && b === 'chest') || (a === 'chest' && b === 'neck'))
+      return trunkBad ? SKEL_BAD : SKEL_GOOD;
+    if ((a === 'leftHip' && b === 'leftKnee') || (a === 'rightHip' && b === 'rightKnee'))
+      return depthBad ? SKEL_BAD : SKEL_GOOD;
+    return SKEL_GOOD;
+  };
+
+  const skelJointColor = (name: JointName) => {
+    if ((name === 'leftKnee' || name === 'rightKnee') && kneeBad) return SKEL_BAD;
+    return SKEL_BAD;
+  };
+
+  return (
+    <>
+      <Head p={pos.head} radius={0.07} active={activeSet.has('head')} skinTone={false} />
+
+      {BONES.map(([a, b]) => (
+        <Segment
+          key={`${a}-${b}`}
+          a={pos[a]} b={pos[b]}
+          topR={0.025} bottomR={0.025}
+          color={skelBoneColor(a, b)}
+          active={isBoneActive(a, b, activeSet)}
+          emissive={0.3}
+        />
+      ))}
+
+      {JOINT_ORDER.filter((n) => n !== 'head').map((name) => (
+        <Joint
+          key={name}
+          p={pos[name]} radius={0.05}
+          color={skelJointColor(name)}
+          active={activeSet.has(name)}
+        />
+      ))}
     </>
   );
 }
 
-export function Skeleton3D({
-  frame,
-  mode,
-}: {
-  frame: SkeletonFrame | null;
-  mode: RenderMode;
-}) {
+// ── Scene ─────────────────────────────────────────────────────────────────────
+export function Skeleton3D({ frame, mode }: { frame: SkeletonFrame | null; mode: RenderMode }) {
   return (
     <Canvas camera={{ position: [2.6, 1.4, 2.6], fov: 45 }} shadows>
       <color attach="background" args={['#0a0b0f']} />
