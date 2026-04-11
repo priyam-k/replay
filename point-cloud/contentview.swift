@@ -4,7 +4,7 @@ import CoreMotion
 import Observation
 
 // ── Configuration ──────────────────────────────────────────────────────────────
-private let kWSHost: String = "192.168.2.1"   // Mac IP on the USB-tether bridge
+private let kWSHosts: [String] = ["192.168.2.1", "172.23.27.18"]
 private let kWSPort: Int    = 8765
 private let kSendInterval: TimeInterval = 0.1 // 10 Hz
 
@@ -21,7 +21,7 @@ struct ContentView: View {
                 Circle()
                     .fill(coordinator.isConnected ? Color.green : Color.red)
                     .frame(width: 8, height: 8)
-                Text("WS \(kWSHost):\(kWSPort)  pkts: \(coordinator.packetCount)")
+                Text("WS \(coordinator.currentHost):\(kWSPort)  pkts: \(coordinator.packetCount)")
                     .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .foregroundColor(.white)
             }
@@ -55,6 +55,7 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
 
     var packetCount: Int = 0
     var isConnected: Bool = false
+    var currentHost: String = kWSHosts[0]
 
     private var latestFrame: ARFrame?
     private let motion = CMMotionManager()
@@ -64,13 +65,15 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
     private var urlSession: URLSession!
     private var wsTask: URLSessionWebSocketTask?
     private var inFlight: Int = 0   // main-thread only
+    private var hostIndex: Int = 0
 
     // MARK: Setup
 
     override init() {
         super.init()
         let cfg = URLSessionConfiguration.default
-        cfg.waitsForConnectivity = true
+        cfg.waitsForConnectivity = false       // fail fast so we get real errors + retry
+        // No request timeout — WebSocket is a persistent connection; idle gaps are normal.
         urlSession = URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
         setupMotion()
         connectWS()
@@ -91,7 +94,9 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
 
     private func connectWS() {
         wsTask?.cancel(with: .goingAway, reason: nil)
-        guard let url = URL(string: "ws://\(kWSHost):\(kWSPort)") else { return }
+        currentHost = kWSHosts[hostIndex % kWSHosts.count]
+        guard let url = URL(string: "ws://\(currentHost):\(kWSPort)") else { return }
+        print("[WS] connecting to \(url.absoluteString)")
         let task = urlSession.webSocketTask(with: url)
         wsTask = task
         inFlight = 0
@@ -116,6 +121,7 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
         isConnected = false
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsTask = nil
+        hostIndex = (hostIndex + 1) % kWSHosts.count
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.connectWS()
         }
@@ -135,6 +141,16 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
                     reason: Data?) {
         print("[WS] closed code=\(closeCode.rawValue)")
         scheduleReconnect()
+    }
+
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        guard task == wsTask else { return }
+        if let error {
+            print("[WS] task error: \(error.localizedDescription) | \(error)")
+            scheduleReconnect()
+        }
     }
 
     // MARK: Motion
