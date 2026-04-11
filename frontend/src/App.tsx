@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Skeleton3D, type RenderMode } from './components/Skeleton3D';
 import { FormDashboard } from './components/FormDashboard';
+import { DebugPanel } from './components/DebugPanel';
 import { useSkeletonFeed } from './hooks/useSkeletonFeed';
 import { resolveSkeleton } from './defaultPose';
-import type { SkeletonFrame } from './types';
+import type { PoseFrame } from './types';
 
 function fmtTime(ms: number) {
   const s = Math.floor(ms / 1000);
@@ -14,25 +15,24 @@ function deg(rad: number) {
   return Math.round((rad * 180) / Math.PI);
 }
 
-/** Derive hip flexion / knee flexion / trunk lean from resolved joint positions. Sagittal plane (y,z). */
-function jointAngles(frame: SkeletonFrame | null) {
+function jointAngles(frame: PoseFrame | null) {
   if (!frame) return { hip: 0, knee: 0, trunk: 0 };
   const j = resolveSkeleton(frame.joints);
   const trunkVec = [j.chest[1] - j.hip[1], j.chest[2] - j.hip[2]];
   const thighVec = [j.leftKnee[1] - j.leftHip[1], j.leftKnee[2] - j.leftHip[2]];
-  const shinVec = [j.leftAnkle[1] - j.leftKnee[1], j.leftAnkle[2] - j.leftKnee[2]];
-  const trunkAngle = Math.atan2(-trunkVec[1], trunkVec[0]); // 0 when upright
-  const thighAngle = Math.atan2(-thighVec[1], -thighVec[0]); // 0 when straight down
-  const shinAngle = Math.atan2(-shinVec[1], -shinVec[0]);
+  const shinVec  = [j.leftAnkle[1] - j.leftKnee[1], j.leftAnkle[2] - j.leftKnee[2]];
+  const trunkAngle = Math.atan2(-trunkVec[1], trunkVec[0]);
+  const thighAngle = Math.atan2(-thighVec[1], -thighVec[0]);
+  const shinAngle  = Math.atan2(-shinVec[1], -shinVec[0]);
   return {
     trunk: deg(trunkAngle),
-    hip: deg(Math.PI - (trunkAngle + Math.PI / 2) - thighAngle),
-    knee: deg(thighAngle - shinAngle),
+    hip:   deg(Math.PI - (trunkAngle + Math.PI / 2) - thighAngle),
+    knee:  deg(thighAngle - shinAngle),
   };
 }
 
 function App() {
-  const { frame, source } = useSkeletonFeed();
+  const { frame, source, send } = useSkeletonFeed();
   const [startedAt] = useState(() => performance.now());
   const [now, setNow] = useState(() => performance.now());
   const [mode, setMode] = useState<RenderMode>('skeleton');
@@ -42,8 +42,9 @@ function App() {
     return () => clearInterval(id);
   }, []);
 
-  const angles = jointAngles(frame);
-  const activeCount = frame?.activeJoints.length ?? 0;
+  const angles      = jointAngles(frame);
+  const activeCount = frame?.active_joints.length ?? 0;
+  const isMock      = source === 'mock';
 
   return (
     <div className="flex h-screen w-screen flex-col bg-iron-bg p-5 text-iron-text">
@@ -59,13 +60,13 @@ function App() {
           <ModeToggle mode={mode} onChange={setMode} />
           <div
             className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.25em] ${
-              source === 'ws'
-                ? 'border-iron-good/50 bg-iron-good/10 text-iron-good'
-                : 'border-iron-warn/50 bg-iron-warn/10 text-iron-warn'
+              isMock
+                ? 'border-iron-warn/50 bg-iron-warn/10 text-iron-warn'
+                : 'border-iron-good/50 bg-iron-good/10 text-iron-good'
             }`}
           >
             <span className="h-1.5 w-1.5 rounded-full bg-current" />
-            {source === 'ws' ? 'CONNECTED' : 'MOCK FEED'}
+            {isMock ? 'MOCK FEED' : 'CONNECTED'}
           </div>
           <div className="font-mono text-sm text-iron-muted">SESSION {fmtTime(now - startedAt)}</div>
         </div>
@@ -73,6 +74,7 @@ function App() {
 
       {/* Main */}
       <main className="grid min-h-0 flex-1 grid-cols-[2fr_1fr] gap-4">
+        {/* 3D viewport */}
         <section className="relative border border-iron-border bg-iron-panel">
           <div className="pointer-events-none absolute left-4 top-3 z-10 flex items-center gap-3 text-[11px] tracking-[0.3em] text-iron-muted">
             <span>SKELETON</span>
@@ -80,13 +82,18 @@ function App() {
           </div>
           <Skeleton3D frame={frame} mode={mode} />
           <div className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-4 font-mono text-[12px]">
-            <AngleReadout label="HIP" value={angles.hip} />
-            <AngleReadout label="KNEE" value={angles.knee} />
+            <AngleReadout label="HIP"   value={angles.hip}   />
+            <AngleReadout label="KNEE"  value={angles.knee}  />
             <AngleReadout label="TRUNK" value={angles.trunk} />
           </div>
         </section>
-        <section className="min-h-0">
-          <FormDashboard frame={frame} />
+
+        {/* Right sidebar */}
+        <section className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+          <div className="flex-1">
+            <FormDashboard frame={frame} />
+          </div>
+          <DebugPanel send={send} disabled={isMock} />
         </section>
       </main>
     </div>

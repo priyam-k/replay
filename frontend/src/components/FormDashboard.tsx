@@ -1,4 +1,4 @@
-import type { SkeletonFrame } from '../types';
+import type { PoseFrame } from '../types';
 import { ScoreMeter } from './ScoreMeter';
 import { RepCounter } from './RepCounter';
 import { ErrorCallouts } from './ErrorCallouts';
@@ -9,7 +9,7 @@ function Panel({ children, className = '' }: { children: React.ReactNode; classN
   );
 }
 
-export function FormDashboard({ frame }: { frame: SkeletonFrame | null }) {
+export function FormDashboard({ frame }: { frame: PoseFrame | null }) {
   const score = frame?.form.score ?? 0;
   const reps = frame?.form.rep_count ?? 0;
   const errors = frame?.form.errors ?? [];

@@ -2,7 +2,7 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls, Grid } from '@react-three/drei';
 import { useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import type { JointName, SkeletonFrame } from '../types';
+import type { JointName, PoseFrame } from '../types';
 import { BONES, JOINT_ORDER, resolveSkeleton } from '../defaultPose';
 
 export type RenderMode = 'skeleton' | 'figure';
@@ -135,7 +135,7 @@ function Torso({
   );
 }
 
-function useSmoothed(frame: SkeletonFrame | null): { pos: Smoothed; activeSet: Set<JointName> } {
+function useSmoothed(frame: PoseFrame | null): { pos: Smoothed; activeSet: Set<JointName> } {
   const smooth = useMemo<Smoothed>(() => {
     const out = {} as Smoothed;
     for (const name of JOINT_ORDER) out[name] = new THREE.Vector3();
@@ -147,7 +147,7 @@ function useSmoothed(frame: SkeletonFrame | null): { pos: Smoothed; activeSet: S
     if (!frame) return;
     const resolved = resolveSkeleton(frame.joints);
     activeSet.clear();
-    for (const a of frame.activeJoints) activeSet.add(a);
+    for (const a of frame.active_joints) activeSet.add(a);
     for (const name of JOINT_ORDER) {
       const [x, y, z] = resolved[name];
       smooth[name].lerp(new THREE.Vector3(x, y, z), ALPHA);
@@ -165,7 +165,7 @@ function SkeletonRig({
   frame,
   mode,
 }: {
-  frame: SkeletonFrame;
+  frame: PoseFrame;
   mode: RenderMode;
 }) {
   const { pos, activeSet } = useSmoothed(frame);
@@ -254,7 +254,7 @@ export function Skeleton3D({
   frame,
   mode,
 }: {
-  frame: SkeletonFrame | null;
+  frame: PoseFrame | null;
   mode: RenderMode;
 }) {
   return (
