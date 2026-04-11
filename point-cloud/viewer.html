@@ -53,7 +53,7 @@
     <div id="hud">starting...</div>
     <div id="hint">
       Drag to orbit · Scroll to zoom<br>
-      [R] record/stop · [L] go live · [S] save · [C] clear<br>
+      [R] record/stop · [L] go live · [S] save · [C] clear · [K] recalibrate floor<br>
       Drag a .ironform file to reload a saved session
     </div>
     <div id="timeline">
@@ -338,6 +338,22 @@
       let mode = "live";   // "live" | "recording" | "frozen"
       let rx = 0, skRx = 0, errors = 0, lastPts = 0, lastTs = 0, connected = false, skelConnected = false;
 
+      // ── VIO height calibration ─────────────────────────────────────────────
+      // ARKit's VIO origin is wherever the session started, not the floor.
+      // We assume the phone (chest) is ~130 cm above the ground at calibration time.
+      // skelYOffset shifts all VIO Y values so that phone Y=initial maps to Y=1.30.
+      const PHONE_HEIGHT_M = 1.15;   // metres — adjust if needed
+      let skelYOffset = null;        // set on first skeleton frame or [K] key
+
+      function calibrateSkelHeight(rootY) {
+        skelYOffset = PHONE_HEIGHT_M - rootY;
+      }
+
+      function applyYOffset(root) {
+        if (skelYOffset === null) calibrateSkelHeight(root[1]);
+        return [root[0], root[1] + skelYOffset, root[2]];
+      }
+
       function enterLive() {
         mode = "live";
         liveCloud.visible = true;
@@ -404,7 +420,7 @@
         const elapsed = frame.ts - recSkelFrames[0].ts;
         tlLabel.textContent = `${elapsed.toFixed(2)} s`;
 
-        const pos = computeFK(frame.root, frame.quats);
+        const pos = computeFK(applyYOffset(frame.root), frame.quats);
         updateSkeletonVisuals(pos, new Set(frame.active));
       }
 
@@ -471,7 +487,7 @@
         }
 
         lastPts = count; rx++; lastTs = performance.now();
-        camMarker.position.set(mat[12], mat[13], mat[14]);
+        camMarker.position.set(mat[12], mat[13] + (skelYOffset ?? 0), mat[14]);
         updateHud();
       }
 
@@ -482,7 +498,7 @@
         if (mode === "frozen") return;   // scrubbing replays recorded frames
 
         // Run FK and update live skeleton
-        const pos = computeFK(data.root, data.quats);
+        const pos = computeFK(applyYOffset(data.root), data.quats);
         updateSkeletonVisuals(pos, new Set(data.active));
 
         // Record skeleton timestep if recording
@@ -631,6 +647,10 @@
               liveGeo.setDrawRange(0, 0);
               updateHud();
             }
+            break;
+          case "K":
+            // Recalibrate floor: assume phone is currently at PHONE_HEIGHT_M above ground
+            skelYOffset = null;   // applyYOffset() will re-snap on next frame
             break;
           case "ARROWLEFT":
             if (mode === "frozen") _showSkelFrame(_tlFrameIdx - 1);
