@@ -17,7 +17,7 @@
         background: rgba(3, 7, 18, 0.75);
         border: 1px solid rgba(120, 154, 214, 0.45);
         border-radius: 10px; padding: 10px 12px;
-        font-size: 12px; line-height: 1.45; white-space: pre;
+        font-size: 12px; line-height: 1.6; white-space: pre;
         z-index: 10; pointer-events: none;
       }
       #hint {
@@ -25,7 +25,7 @@
         background: rgba(3, 7, 18, 0.75);
         border: 1px solid rgba(120, 154, 214, 0.45);
         border-radius: 10px; padding: 8px 10px;
-        font-size: 12px; color: #a9bfe8;
+        font-size: 11px; color: #a9bfe8; line-height: 1.6;
         z-index: 10; pointer-events: none;
       }
     </style>
@@ -33,7 +33,11 @@
   <body>
     <div id="app"></div>
     <div id="hud">starting...</div>
-    <div id="hint">Drag to orbit · Scroll to zoom · [C] clear</div>
+    <div id="hint">
+      Drag to orbit · Scroll to zoom<br>
+      [R] record/stop · [L] go live · [S] save · [C] clear<br>
+      Drag a saved .pcrec file to reload
+    </div>
 
     <script type="importmap">
       { "imports": {
@@ -67,98 +71,141 @@
       scene.add(new THREE.GridHelper(4, 40, 0x3c5f9e, 0x223352));
       scene.add(new THREE.AxesHelper(0.3));
 
-      // ── Ring buffer ────────────────────────────────────────────────────────
-      const MAX_PTS = 300_000;
-      const accPos  = new Float32Array(MAX_PTS * 3);
-      const accCol  = new Float32Array(MAX_PTS * 3);
-      let writePt   = 0;
-      let filledPts = 0;
+      // ── Gaussian-disk shader (shared by live + frozen cloud) ───────────────
+      function makeSplatMaterial() {
+        return new THREE.ShaderMaterial({
+          uniforms: { baseSize: { value: 9.0 } },
+          vertexShader: /* glsl */`
+            attribute vec3 color;
+            varying   vec3 vColor;
+            uniform float baseSize;
+            void main() {
+              vColor = color;
+              vec4 mv = modelViewMatrix * vec4(position, 1.0);
+              gl_PointSize = clamp(baseSize * (1.5 / -mv.z), 1.0, 40.0);
+              gl_Position  = projectionMatrix * mv;
+            }
+          `,
+          fragmentShader: /* glsl */`
+            varying vec3 vColor;
+            void main() {
+              vec2  uv = gl_PointCoord - 0.5;
+              float r2 = dot(uv, uv) * 4.0;
+              if (r2 > 1.0) discard;
+              gl_FragColor = vec4(vColor, exp(-r2 * 2.5));
+            }
+          `,
+          transparent: true,
+          depthWrite:  false,
+          vertexColors: false,
+        });
+      }
 
-      const posAttr = new THREE.BufferAttribute(accPos, 3);
-      const colAttr = new THREE.BufferAttribute(accCol, 3);
-      posAttr.setUsage(THREE.DynamicDrawUsage);
-      colAttr.setUsage(THREE.DynamicDrawUsage);
+      // ── Live ring buffer (streaming preview) ──────────────────────────────
+      const MAX_LIVE = 300_000;
+      const livePos  = new Float32Array(MAX_LIVE * 3);
+      const liveCol  = new Float32Array(MAX_LIVE * 3);
+      let   liveWrite  = 0;
+      let   liveFilled = 0;
 
-      const cloudGeo = new THREE.BufferGeometry();
-      cloudGeo.setAttribute("position", posAttr);
-      cloudGeo.setAttribute("color",    colAttr);
-      cloudGeo.setDrawRange(0, 0);
+      const livePosAttr = new THREE.BufferAttribute(livePos, 3);
+      const liveColAttr = new THREE.BufferAttribute(liveCol, 3);
+      livePosAttr.setUsage(THREE.DynamicDrawUsage);
+      liveColAttr.setUsage(THREE.DynamicDrawUsage);
 
-      // ── Gaussian-disk point shader ─────────────────────────────────────────
-      // Renders each point as a smooth Gaussian circle (not a square pixel).
-      // Dense regions look almost solid; edges fade softly — like Gaussian splats
-      // but zero training required, works directly with the live point stream.
-      const splatMaterial = new THREE.ShaderMaterial({
-        uniforms: {
-          baseSize: { value: 9.0 },   // base screen-pixels; tweak for density
-        },
-        vertexShader: /* glsl */`
-          attribute vec3 color;
-          varying vec3  vColor;
+      const liveGeo = new THREE.BufferGeometry();
+      liveGeo.setAttribute("position", livePosAttr);
+      liveGeo.setAttribute("color",    liveColAttr);
+      liveGeo.setDrawRange(0, 0);
 
-          uniform float baseSize;
+      const liveCloud = new THREE.Points(liveGeo, makeSplatMaterial());
+      scene.add(liveCloud);
 
-          void main() {
-            vColor = color;
-            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+      // ── Recording buffer (static, grows until stopped) ────────────────────
+      // Pre-allocated for 500k pts (~6 MB each for pos/col) — covers ~25 s at 10 Hz.
+      // Raise MAX_REC if you need longer takes.
+      const MAX_REC = 500_000;
+      const recPos  = new Float32Array(MAX_REC * 3);
+      const recCol  = new Float32Array(MAX_REC * 3);
+      let   recCount = 0;   // points written so far
 
-            // Depth-attenuated size: close points are bigger (world-scale feel)
-            gl_PointSize = baseSize * (1.5 / -mvPos.z);
-            gl_PointSize = clamp(gl_PointSize, 1.0, 40.0);
+      // Frozen point cloud (shown after recording stops)
+      let frozenCloud = null;
 
-            gl_Position = projectionMatrix * mvPos;
-          }
-        `,
-        fragmentShader: /* glsl */`
-          varying vec3 vColor;
+      // ── State machine ──────────────────────────────────────────────────────
+      // "live"      — streaming, ring buffer updating, no recording
+      // "recording" — streaming + accumulating into recBuffer
+      // "frozen"    — websocket paused, showing static recorded cloud
+      let mode = "live";
 
-          void main() {
-            // gl_PointCoord: (0,0) top-left to (1,1) bottom-right
-            vec2  uv = gl_PointCoord - 0.5;   // center at origin
-            float r2 = dot(uv, uv) * 4.0;     // 0 at center, 1 at disk edge
+      function enterLive() {
+        mode = "live";
+        liveCloud.visible = true;
+        if (frozenCloud) frozenCloud.visible = false;
+        hud.style.borderColor = connected
+          ? "rgba(86, 214, 132, 0.65)"
+          : "rgba(214, 120, 120, 0.65)";
+        updateHud();
+      }
 
-            if (r2 > 1.0) discard;             // circular clip
+      function startRecording() {
+        if (mode === "frozen") return;   // must go live first
+        recCount = 0;
+        mode = "recording";
+        hud.style.borderColor = "rgba(230, 80, 80, 0.85)";
+        updateHud();
+      }
 
-            // Gaussian falloff — soft, overlapping disks fill in the gaps
-            float alpha = exp(-r2 * 2.5);
+      function stopRecording() {
+        if (mode !== "recording") return;
+        mode = "frozen";
 
-            gl_FragColor = vec4(vColor, alpha);
-          }
-        `,
-        transparent: true,
-        depthWrite:  false,    // required for correct alpha blending between disks
-        vertexColors: false,   // colors come through the custom 'color' attribute
-      });
+        // Build / replace the frozen geometry from the recorded data
+        if (frozenCloud) {
+          scene.remove(frozenCloud);
+          frozenCloud.geometry.dispose();
+        }
 
-      const cloud = new THREE.Points(cloudGeo, splatMaterial);
-      scene.add(cloud);
+        const frozenGeo = new THREE.BufferGeometry();
+        // Slice to actual used length (avoids rendering zero-initialized tail)
+        const pos = new THREE.BufferAttribute(recPos.slice(0, recCount * 3), 3);
+        const col = new THREE.BufferAttribute(recCol.slice(0, recCount * 3), 3);
+        frozenGeo.setAttribute("position", pos);
+        frozenGeo.setAttribute("color",    col);
+        frozenGeo.setDrawRange(0, recCount);
 
-      // Camera marker
+        frozenCloud = new THREE.Points(frozenGeo, makeSplatMaterial());
+        scene.add(frozenCloud);
+
+        liveCloud.visible = false;
+        hud.style.borderColor = "rgba(120, 154, 214, 0.65)";
+        updateHud();
+      }
+
+      // ── Camera marker ──────────────────────────────────────────────────────
       const camMarker = new THREE.Mesh(
         new THREE.SphereGeometry(0.025, 16, 16),
         new THREE.MeshBasicMaterial({ color: 0xff4b5c })
       );
       scene.add(camMarker);
 
-      // ── State ──────────────────────────────────────────────────────────────
       let rx = 0, errors = 0, lastPts = 0, lastTs = 0, connected = false;
-
-      function clearCloud() {
-        writePt = 0; filledPts = 0;
-        cloudGeo.setDrawRange(0, 0);
-      }
 
       function updateHud() {
         const age = lastTs ? Math.round(performance.now() - lastTs) : -1;
+        const modeStr = mode === "recording"
+          ? `● REC  ${recCount.toLocaleString()} / ${MAX_REC.toLocaleString()} pts`
+          : mode === "frozen"
+            ? `❚❚ FROZEN  ${recCount.toLocaleString()} pts`
+            : `LIVE  ${liveFilled.toLocaleString()} / ${MAX_LIVE.toLocaleString()} pts`;
         hud.textContent = [
-          `ws: ${connected ? "connected" : "disconnected"}`,
-          `rx: ${rx}  age_ms: ${age >= 0 ? age : "-"}`,
-          `pts: ${filledPts.toLocaleString()} / ${MAX_PTS.toLocaleString()}`,
-          `last frame: ${lastPts} pts  errors: ${errors}`,
+          `ws: ${connected ? "connected" : "disconnected"}   ${modeStr}`,
+          `rx: ${rx}  age_ms: ${age >= 0 ? age : "-"}  last frame: ${lastPts} pts`,
+          `errors: ${errors}`,
         ].join("\n");
       }
 
-      // ── Binary frame ───────────────────────────────────────────────────────
+      // ── Binary frame constants ─────────────────────────────────────────────
       const MAGIC  = 0x41524b54;
       const HEADER = 96;
       const PT_SZ  = 15;
@@ -174,50 +221,146 @@
 
         for (let i = 0; i < count; i++) {
           const base = HEADER + i * PT_SZ;
-          const slot = (writePt % MAX_PTS) * 3;
-          accPos[slot]     = view.getFloat32(base + 0,  true);
-          accPos[slot + 1] = view.getFloat32(base + 4,  true);
-          accPos[slot + 2] = view.getFloat32(base + 8,  true);
-          accCol[slot]     = view.getUint8(base + 12) / 255;
-          accCol[slot + 1] = view.getUint8(base + 13) / 255;
-          accCol[slot + 2] = view.getUint8(base + 14) / 255;
-          writePt++;
+          const x = view.getFloat32(base + 0, true);
+          const y = view.getFloat32(base + 4, true);
+          const z = view.getFloat32(base + 8, true);
+          const r = view.getUint8(base + 12) / 255;
+          const g = view.getUint8(base + 13) / 255;
+          const b = view.getUint8(base + 14) / 255;
+
+          // Always update live ring buffer
+          const slot = (liveWrite % MAX_LIVE) * 3;
+          livePos[slot]     = x; livePos[slot + 1] = y; livePos[slot + 2] = z;
+          liveCol[slot]     = r; liveCol[slot + 1] = g; liveCol[slot + 2] = b;
+          liveWrite++;
+
+          // Also write to recording buffer if active
+          if (mode === "recording" && recCount < MAX_REC) {
+            const rs = recCount * 3;
+            recPos[rs] = x; recPos[rs + 1] = y; recPos[rs + 2] = z;
+            recCol[rs] = r; recCol[rs + 1] = g; recCol[rs + 2] = b;
+            recCount++;
+            // Auto-stop if buffer full
+            if (recCount >= MAX_REC) stopRecording();
+          }
         }
+
         if (count > 0) {
-          filledPts = Math.min(filledPts + count, MAX_PTS);
-          posAttr.needsUpdate = true;
-          colAttr.needsUpdate = true;
-          cloudGeo.setDrawRange(0, filledPts);
-          cloudGeo.computeBoundingSphere();
+          liveFilled = Math.min(liveFilled + count, MAX_LIVE);
+          livePosAttr.needsUpdate = true;
+          liveColAttr.needsUpdate = true;
+          liveGeo.setDrawRange(0, liveFilled);
+          liveGeo.computeBoundingSphere();
         }
 
         lastPts = count;
-        rx++; lastTs = performance.now();
+        rx++;
+        lastTs = performance.now();
         camMarker.position.set(mat[12], mat[13], mat[14]);
         updateHud();
       }
 
-      // ── WebSocket — connects directly to bridge ────────────────────────────
+      // ── Save recording as .pcrec ───────────────────────────────────────────
+      // Format: magic(8) + u32 count + f32[count×3] pos + u8[count×3] col
+      // ~6 MB for 400k points — compact and reloadable.
+      function saveRecording() {
+        if (recCount === 0) { alert("Nothing recorded yet."); return; }
+        const n      = recCount;
+        const magic  = new TextEncoder().encode("PCREC\x00\x00\x00");  // 8 bytes
+        const header = new Uint32Array([n]);
+        const posOut = recPos.slice(0, n * 3);           // f32 xyz
+        const colU8  = new Uint8Array(n * 3);            // pack to u8 for ~3× size saving
+        for (let i = 0; i < n * 3; i++) colU8[i] = Math.round(recCol[i] * 255);
+
+        const blob = new Blob([magic, header, posOut, colU8]);
+        const url  = URL.createObjectURL(blob);
+        const a    = document.createElement("a");
+        a.href     = url;
+        a.download = `scan_${new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")}.pcrec`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+
+      // ── Load a .pcrec file ─────────────────────────────────────────────────
+      function loadPcrec(buf) {
+        const magic = new TextDecoder().decode(new Uint8Array(buf, 0, 5));
+        if (magic !== "PCREC") { console.error("Not a .pcrec file"); return; }
+        const n      = new Uint32Array(buf, 8, 1)[0];
+        const posIn  = new Float32Array(buf, 12, n * 3);
+        const colU8  = new Uint8Array(buf, 12 + n * 12, n * 3);
+        const colIn  = new Float32Array(n * 3);
+        for (let i = 0; i < n * 3; i++) colIn[i] = colU8[i] / 255;
+
+        // Copy into recording buffer and freeze
+        recPos.set(posIn);
+        recCol.set(colIn);
+        recCount = n;
+        mode = "recording";   // stopRecording() expects this
+        stopRecording();
+        console.log(`Loaded ${n.toLocaleString()} pts from file`);
+      }
+
+      // ── Drag-drop to load saved scans ──────────────────────────────────────
+      document.addEventListener("dragover", e => e.preventDefault());
+      document.addEventListener("drop", e => {
+        e.preventDefault();
+        const file = e.dataTransfer.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = ev => loadPcrec(ev.target.result);
+        reader.readAsArrayBuffer(file);
+      });
+
+      // ── WebSocket ──────────────────────────────────────────────────────────
+      let ws = null;
+
       function connect() {
-        const ws = new WebSocket("ws://127.0.0.1:8765");
+        ws = new WebSocket("ws://127.0.0.1:8765");
         ws.binaryType = "arraybuffer";
         ws.addEventListener("open", () => {
           connected = true;
-          hud.style.borderColor = "rgba(86, 214, 132, 0.65)";
+          if (mode !== "frozen")
+            hud.style.borderColor = "rgba(86, 214, 132, 0.65)";
           updateHud();
         });
         ws.addEventListener("close", () => {
           connected = false;
-          hud.style.borderColor = "rgba(214, 120, 120, 0.65)";
+          if (mode !== "recording" && mode !== "frozen")
+            hud.style.borderColor = "rgba(214, 120, 120, 0.65)";
           updateHud();
-          setTimeout(connect, 800);
+          if (mode !== "frozen") setTimeout(connect, 800);
         });
         ws.addEventListener("message", (e) => {
+          if (mode === "frozen") return;   // ignore incoming when reviewing
           try {
             if (e.data instanceof ArrayBuffer) handleBinaryFrame(e.data);
           } catch (err) { errors++; updateHud(); }
         });
       }
+
+      // ── Keys ───────────────────────────────────────────────────────────────
+      window.addEventListener("keydown", (e) => {
+        switch (e.key.toUpperCase()) {
+          case "R":
+            if (mode === "live")           startRecording();
+            else if (mode === "recording") stopRecording();
+            break;
+          case "L":
+            enterLive();
+            if (!ws || ws.readyState > 1) connect();
+            break;
+          case "S":
+            saveRecording();
+            break;
+          case "C":
+            if (mode !== "frozen") {
+              liveWrite = 0; liveFilled = 0;
+              liveGeo.setDrawRange(0, 0);
+              updateHud();
+            }
+            break;
+        }
+      });
 
       // ── Render loop ────────────────────────────────────────────────────────
       function animate() {
@@ -230,10 +373,6 @@
         camera.aspect = innerWidth / innerHeight;
         camera.updateProjectionMatrix();
         renderer.setSize(innerWidth, innerHeight);
-      });
-
-      window.addEventListener("keydown", (e) => {
-        if (e.key === "c" || e.key === "C") clearCloud();
       });
 
       updateHud();
