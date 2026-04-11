@@ -16,6 +16,7 @@ DEFAULT_FPS = 12.0
 
 latest = {
     "pts": np.empty((0, 3), dtype=np.float32),
+    "colors": None,  # (N,3) float32 in [0,1], or None → use default cyan
     "q": [0.0, 0.0, 0.0, 1.0],
     "pos": [0.0, 0.0, 0.0],
     "src": "-",
@@ -92,13 +93,22 @@ def recv_loop(bind_addr, port, max_points):
             mat = pkt.get("cameraMatrix")
             quat = pkt.get("quatXYZW", [0.0, 0.0, 0.0, 1.0])
 
-            pts = np.asarray(pts_in, dtype=np.float32)
-            if pts.ndim != 2 or pts.shape[1] != 3:
+            pts_raw = np.asarray(pts_in, dtype=np.float32) if pts_in else np.empty((0, 3))
+            colors_out = None
+
+            if pts_raw.ndim == 2 and pts_raw.shape[1] == 6:
+                pts = pts_raw[:, :3]
+                colors_out = (pts_raw[:, 3:6] / 255.0).clip(0.0, 1.0).astype(np.float32)
+            elif pts_raw.ndim == 2 and pts_raw.shape[1] == 3:
+                pts = pts_raw
+            else:
                 pts = np.empty((0, 3), dtype=np.float32)
 
             if len(pts) > max_points:
                 idx = np.random.choice(len(pts), size=max_points, replace=False)
                 pts = pts[idx]
+                if colors_out is not None:
+                    colors_out = colors_out[idx]
 
             if isinstance(mat, list) and len(mat) >= 15:
                 pos = [float(mat[12]), float(mat[13]), float(mat[14])]
@@ -107,6 +117,7 @@ def recv_loop(bind_addr, port, max_points):
 
             with lock:
                 latest["pts"] = pts
+                latest["colors"] = colors_out
                 latest["q"] = safe_vec3(list(quat) + [1.0], fallback=(0.0, 0.0, 0.0))[:3] + [
                     float(quat[3]) if isinstance(quat, (list, tuple)) and len(quat) > 3 else 1.0
                 ]
@@ -186,6 +197,9 @@ def main():
     while True:
         with lock:
             pts = latest["pts"].copy()
+            colors = latest["colors"]
+            if colors is not None:
+                colors = colors.copy()
             pos = list(latest["pos"])
             src = latest["src"]
             rx_count = latest["rx_count"]
@@ -193,7 +207,10 @@ def main():
 
         ax.cla()
         if pts.size > 0:
-            ax.scatter(pts[:, 0], pts[:, 1], pts[:, 2], s=1.5, c="#66e5ff", alpha=0.75)
+            if colors is not None and len(colors) == len(pts):
+                ax.scatter(pts[:, 0], pts[:, 1], pts[:, 2], s=1.5, c=colors, alpha=0.85)
+            else:
+                ax.scatter(pts[:, 0], pts[:, 1], pts[:, 2], s=1.5, c="#66e5ff", alpha=0.75)
 
         ax.scatter([pos[0]], [pos[1]], [pos[2]], s=45, c="#ff3344", zorder=5)
         set_axes_equal(ax, pts, pos)
