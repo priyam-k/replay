@@ -5,7 +5,7 @@ import Network
 import Observation
 
 // ── Configuration ──────────────────────────────────────────────────────────────
-private let kDestinationHost: String = "172.23.31.255"  // change to receiver IP
+private let kDestinationHost: String = "192.168.2.1"  // change to receiver IP
 private let kDestinationPort: UInt16 = 9000
 private let kSendInterval: TimeInterval = 0.1             // 100 ms
 
@@ -73,9 +73,8 @@ final class ARCoordinator: NSObject, ARSessionDelegate {
 
     func bind(session: ARSession) {
         let config = ARWorldTrackingConfiguration()
-        config.frameSemantics = []   // rawFeaturePoints works without extra semantics
-        config.environmentTexturing = .none
-        config.isAutoFocusEnabled = true
+        // Enable raw feature points (point cloud)
+        config.frameSemantics = []
         session.run(config, options: [.resetTracking, .removeExistingAnchors])
         isRunning = true
         startTimer()

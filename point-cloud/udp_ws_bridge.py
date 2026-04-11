@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 import socket
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,36 +20,80 @@ class BridgeState:
     last_rx_ts: float = 0.0
 
 
-class ARKitUDPProtocol(asyncio.DatagramProtocol):
-    def __init__(self, state: BridgeState):
+class ARKitUDPBridge:
+    def __init__(self, state: BridgeState, loop: asyncio.AbstractEventLoop, bind: str, port: int):
         self.state = state
+        self.loop = loop
+        self.bind = bind
+        self.port = port
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self.recv_loop, daemon=True)
 
-    def datagram_received(self, data: bytes, addr):
-        self.state.rx_packets += 1
-        self.state.last_src = f"{addr[0]}:{addr[1]}"
-        self.state.last_rx_ts = time.time()
+    def start(self):
+        self.thread.start()
 
+    def recv_loop(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            pkt = json.loads(data.decode("utf-8"))
-            pts = pkt.get("pointCloud", [])
-            if not isinstance(pts, list):
-                raise ValueError("pointCloud is not a list")
-            self.state.last_points = len(pts)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except OSError:
+            pass
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
 
-            payload = {
-                "ts": pkt.get("ts"),
-                "pointCloud": pts,
-                "cameraMatrix": pkt.get("cameraMatrix"),
-                "quatXYZW": pkt.get("quatXYZW"),
-                "src": self.state.last_src,
-                "rx": self.state.rx_packets,
-            }
-            message = json.dumps(payload, separators=(",", ":"))
-            if self.state.clients:
-                asyncio.create_task(self._broadcast(message))
-        except Exception as exc:
-            self.state.parse_errors += 1
-            print(f"parse err: {exc}")
+        bind_attempts = [self.bind]
+        if self.bind != "0.0.0.0":
+            bind_attempts.append("0.0.0.0")
+
+        bound = False
+        for addr in bind_attempts:
+            try:
+                sock.bind((addr, self.port))
+                self.bind = addr
+                bound = True
+                break
+            except OSError as exc:
+                print(f"UDP bind failed on {addr}:{self.port}: {exc}")
+
+        if not bound:
+            print(f"could not bind UDP socket on port {self.port}")
+            return
+
+        print(f"UDP listening on {self.bind}:{self.port}")
+        while not self.stop_event.is_set():
+            try:
+                data, addr = sock.recvfrom(65535)
+            except OSError:
+                break
+
+            self.state.rx_packets += 1
+            self.state.last_src = f"{addr[0]}:{addr[1]}"
+            self.state.last_rx_ts = time.time()
+
+            try:
+                pkt = json.loads(data.decode("utf-8"))
+                pts = pkt.get("pointCloud", [])
+                if not isinstance(pts, list):
+                    raise ValueError("pointCloud is not a list")
+                self.state.last_points = len(pts)
+
+                payload = {
+                    "ts": pkt.get("ts"),
+                    "pointCloud": pts,
+                    "cameraMatrix": pkt.get("cameraMatrix"),
+                    "quatXYZW": pkt.get("quatXYZW"),
+                    "src": self.state.last_src,
+                    "rx": self.state.rx_packets,
+                }
+                message = json.dumps(payload, separators=(",", ":"))
+                if self.state.clients:
+                    asyncio.run_coroutine_threadsafe(self._broadcast(message), self.loop)
+            except json.JSONDecodeError as exc:
+                self.state.parse_errors += 1
+                print(f"JSON decode err: {exc}")
+            except Exception as exc:
+                self.state.parse_errors += 1
+                print(f"parse err: {exc}")
 
     async def _broadcast(self, message: str):
         dead = []
@@ -91,7 +136,7 @@ async def stats_loop(state: BridgeState):
 
 async def main():
     parser = argparse.ArgumentParser(description="ARKit UDP to WebSocket bridge")
-    parser.add_argument("--bind", default="0.0.0.0", help="UDP bind address")
+    parser.add_argument("--bind", default="192.168.2.1", help="UDP bind address")
     parser.add_argument("--port", type=int, default=9000, help="UDP bind port")
     parser.add_argument("--ws-host", default="127.0.0.1", help="WebSocket host")
     parser.add_argument("--ws-port", type=int, default=8765, help="WebSocket port")
@@ -100,14 +145,6 @@ async def main():
     state = BridgeState()
     loop = asyncio.get_running_loop()
 
-    transport, _ = await loop.create_datagram_endpoint(
-        lambda: ARKitUDPProtocol(state),
-        local_addr=(args.bind, args.port),
-        family=socket.AF_INET,
-        allow_broadcast=True,
-        reuse_port=True,
-    )
-
     server = await websockets.serve(
         lambda ws: ws_handler(ws, state),
         args.ws_host,
@@ -115,13 +152,15 @@ async def main():
         max_size=8 * 1024 * 1024,
     )
 
-    print(f"UDP listening on {args.bind}:{args.port}")
+    bridge = ARKitUDPBridge(state, loop, args.bind, args.port)
+    bridge.start()
+
     print(f"WebSocket serving at ws://{args.ws_host}:{args.ws_port}")
 
     try:
         await stats_loop(state)
     finally:
-        transport.close()
+        bridge.stop_event.set()
         server.close()
         await server.wait_closed()
 
