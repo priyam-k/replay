@@ -2,7 +2,7 @@
 
 ## Backend (Python WebSocket Server)
 
-The backend connects to 3 Arduino IMUs over BLE, runs forward kinematics, and streams skeleton data to the frontend via WebSocket.
+The backend listens for UDP packets from 3 ESP32/MPU6050 IMU nodes, runs forward kinematics, and streams skeleton data to the frontend via WebSocket.
 
 ### First-time setup
 
@@ -17,17 +17,20 @@ python3.12 -m venv .venv
 ```bash
 cd backend
 
-# Live mode (IMUs connected via BLE)
+# Live mode (ESP32 IMUs streaming over WiFi/UDP)
 .venv/bin/python server.py
 
 # Mock mode (synthetic arm motion, no hardware needed)
 .venv/bin/python server.py --mock
 
-# Custom port (default is 8765)
+# Custom WebSocket port (default 8765)
 .venv/bin/python server.py --port 9000
+
+# Custom UDP ingest port (default 9870 — must match SERVER_PORT in sketch.ino)
+.venv/bin/python server.py --udp-port 9900
 ```
 
-The server runs at `ws://localhost:8765` by default.
+The WebSocket server runs at `ws://localhost:8765` by default and listens for IMU packets on UDP `0.0.0.0:9870`. Make sure the backend machine and all ESP32 nodes are on the same WiFi network and that UDP port 9870 is allowed through the firewall.
 
 ---
 
@@ -75,21 +78,37 @@ cd frontend && npm run dev
 
 ---
 
-## Arduino Setup
+## ESP32 / MPU6050 Setup
 
-Each IMU board must be flashed with a unique `DEVICE_NAME` in `arduino/sketch.ino`:
+Each IMU node is an ESP32 with an MPU6050 wired to the default I2C pins (SDA = GPIO 21, SCL = GPIO 22, VCC = 3V3, GND = GND, AD0 = GND → address `0x68`).
 
-| Board | `DEVICE_NAME` | Body Part |
-|-------|---------------|-----------|
-| 1     | `IMU_1`       | Chest     |
-| 2     | `IMU_2`       | Upper Arm |
-| 3     | `IMU_3`       | Forearm   |
+Flash `arduino/sketch.ino` to each of the 3 boards, changing `DEVICE_ID` per board:
 
-Change line 4 in `arduino/sketch.ino` before flashing each board:
+| Board | `DEVICE_ID` | Logical name | Body part |
+|-------|-------------|--------------|-----------|
+| 1     | `1`         | `IMU_1`      | Chest     |
+| 2     | `2`         | `IMU_2`      | Upper Arm |
+| 3     | `3`         | `IMU_3`      | Forearm   |
+
+Before flashing, also set the WiFi credentials and backend server IP at the top of `arduino/sketch.ino`:
 
 ```c
-#define DEVICE_NAME "IMU_1"  // change per board
+#define DEVICE_ID 1                 // 1, 2, or 3 — change per board
+
+#define WIFI_SSID     "YOUR_SSID"
+#define WIFI_PASSWORD "YOUR_PASSWORD"
+
+const IPAddress SERVER_IP(192, 168, 1, 100);  // IP of the machine running server.py
+const uint16_t  SERVER_PORT = 9870;           // must match --udp-port
 ```
+
+To verify a single board without running the full stack, use the standalone UDP debug listener:
+
+```bash
+.venv/bin/python arduino/bleak_gyro.py
+```
+
+It prints one quaternion line per second per IMU that is streaming to it.
 
 ---
 

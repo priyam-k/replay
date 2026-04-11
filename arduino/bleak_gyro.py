@@ -1,78 +1,81 @@
+"""
+Standalone UDP debug listener for the ESP32/MPU6050 IMU nodes.
+
+Runs a minimal UDP server (no WebSocket, no FK) that fuses accel/gyro
+into quaternions with a Madgwick filter and prints one line per second
+per IMU. Useful for validating a board before wiring it into the full
+backend.
+
+Usage:
+    python bleak_gyro.py                # listen on 0.0.0.0:9870
+    python bleak_gyro.py --port 9900    # custom UDP port
+"""
+
+import argparse
 import asyncio
 import struct
 import time
+
 import numpy as np
-from bleak import BleakScanner, BleakClient
 from ahrs.filters import Madgwick
 
-TARGET_NAMES = ["IMU_1", "IMU_2", "IMU_3"]
-CHAR_UUID = "19B10001-E8F2-537E-4F6C-D104768A1214"
+
 ACCEL_SCALE = 2.0 / 32768.0
 GYRO_SCALE = 250.0 / 32768.0
 
-# State
-device_quats = {name: np.array([1.0, 0.0, 0.0, 0.0]) for name in TARGET_NAMES}
-device_filters = {name: Madgwick(gain=0.1) for name in TARGET_NAMES}
+PACKET_FMT = "<BH6h"
+PACKET_SIZE = struct.calcsize(PACKET_FMT)
+
+IMU_ID_MAP = {1: "IMU_1", 2: "IMU_2", 3: "IMU_3"}
+
+device_quats = {name: np.array([1.0, 0.0, 0.0, 0.0]) for name in IMU_ID_MAP.values()}
+device_filters = {name: Madgwick(gain=0.1, frequency=20.0) for name in IMU_ID_MAP.values()}
+last_print = {name: 0.0 for name in IMU_ID_MAP.values()}
 
 
-def notification_handler(name):
-    state = {'last_print': time.time()}
+class DebugProtocol(asyncio.DatagramProtocol):
+    def connection_made(self, transport):
+        sockname = transport.get_extra_info("sockname")
+        print(f"Listening on {sockname[0]}:{sockname[1]}")
 
-    def callback(sender, data):
+    def datagram_received(self, data, addr):
+        if len(data) < PACKET_SIZE:
+            return
         try:
-            unpacked = struct.unpack('<H6h', data)
-            accel = np.array(unpacked[1:4]) * ACCEL_SCALE
-            gyro = np.radians(np.array(unpacked[4:7]) * GYRO_SCALE)
+            device_id, _seq, ax, ay, az, gx, gy, gz = struct.unpack(
+                PACKET_FMT, data[:PACKET_SIZE]
+            )
+        except struct.error:
+            return
 
-            q = device_quats[name]
-            device_quats[name] = device_filters[name].updateIMU(q, gyr=gyro, acc=accel)
+        name = IMU_ID_MAP.get(device_id)
+        if name is None:
+            return
 
-            now = time.time()
-            if now - state['last_print'] >= 1.0:  # Print only once a second
-                print(f"[{name}] Online | Quat: {device_quats[name].round(2)}")
-                state['last_print'] = now
-        except:
-            pass
+        accel = np.array([ax, ay, az], dtype=float) * ACCEL_SCALE
+        gyro = np.radians(np.array([gx, gy, gz], dtype=float) * GYRO_SCALE)
 
-    return callback
+        q = device_quats[name]
+        device_quats[name] = device_filters[name].updateIMU(q, gyr=gyro, acc=accel)
+
+        now = time.time()
+        if now - last_print[name] >= 1.0:
+            print(f"[{name}] {addr[0]}  quat={device_quats[name].round(2)}")
+            last_print[name] = now
 
 
-async def manage_device(name):
-    """Infinite loop that handles connection and automatic reconnection."""
+async def main(port: int):
+    loop = asyncio.get_running_loop()
+    await loop.create_datagram_endpoint(DebugProtocol, local_addr=("0.0.0.0", port))
     while True:
-        print(f"[{name}] Searching...")
-        device = await BleakScanner.find_device_by_name(name, timeout=5.0)
-
-        if device:
-            print(f"[{name}] Found! Connecting...")
-            try:
-                async with BleakClient(device, timeout=10.0) as client:
-                    print(f"[{name}] Connected.")
-                    await client.start_notify(CHAR_UUID, notification_handler(name))
-
-                    # Monitor connection
-                    while client.is_connected:
-                        await asyncio.sleep(2.0)
-            except Exception as e:
-                print(f"[{name}] Error: {e}")
-        else:
-            print(f"[{name}] Not found in scan.")
-
-        print(f"[{name}] Reconnecting in 2s...")
-        await asyncio.sleep(2)
-
-
-async def main():
-    # Run managers for all 3 devices simultaneously
-    await asyncio.gather(*(manage_device(name) for name in TARGET_NAMES))
+        await asyncio.sleep(3600)
 
 
 if __name__ == "__main__":
-    import platform
-
-    if platform.system() == 'Darwin':
-        asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=9870)
+    args = parser.parse_args()
     try:
-        asyncio.run(main())
+        asyncio.run(main(args.port))
     except KeyboardInterrupt:
         print("\nExit.")

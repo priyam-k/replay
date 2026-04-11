@@ -1,9 +1,9 @@
 """
-IronForm Backend — BLE IMU → Forward Kinematics → WebSocket
+IronForm Backend — ESP32/MPU6050 IMU → Forward Kinematics → WebSocket
 
-Connects to 3 Arduino IMUs over BLE, fuses accel/gyro into quaternions
-via Madgwick filter, runs forward kinematics for one arm, and streams
-SkeletonFrame JSON to the frontend over WebSocket.
+Listens for binary UDP packets from 3 ESP32 IMU nodes, fuses accel/gyro
+into quaternions via Madgwick filter, runs forward kinematics for one
+arm or leg, and streams SkeletonFrame JSON to the frontend over WebSocket.
 
 Calibration pipeline:
     1. User sends "calibrate" via WebSocket
@@ -13,9 +13,10 @@ Calibration pipeline:
     5. Broadcasts calibration progress (0→1) and completion status
 
 Usage:
-    python server.py                    # live BLE mode
+    python server.py                    # live UDP mode
     python server.py --mock             # synthetic sine-wave arm motion
-    python server.py --port 8765        # custom port
+    python server.py --port 8765        # custom WebSocket port
+    python server.py --udp-port 9870    # custom UDP ingest port
 """
 
 import argparse
@@ -40,13 +41,27 @@ from kinematics import ForwardKinematics, JointAxisConfig, average_quaternions
 from configs import create_arm_config, create_leg_config
 
 # ---------------------------------------------------------------------------
-# BLE constants (must match sketch.ino)
+# UDP / packet constants (must match arduino/sketch.ino)
 # ---------------------------------------------------------------------------
-CHAR_UUID = "19B10001-E8F2-537E-4F6C-D104768A1214"
+# MPU6050 raw 16-bit ranges: ±2 g accel, ±250 °/s gyro. The ESP32 sends
+# raw ints; we convert here so the Madgwick pipeline stays unchanged.
 ACCEL_SCALE = 2.0 / 32768.0
 GYRO_SCALE = 250.0 / 32768.0
 
+# Default UDP ingest port. ESP32 nodes send 15-byte packets: '<BH6h' =
+# (device_id, sequence_num, ax, ay, az, gx, gy, gz).
+DEFAULT_UDP_PORT = 9870
+IMU_PACKET_FMT = "<BH6h"
+IMU_PACKET_SIZE = struct.calcsize(IMU_PACKET_FMT)
+
 TARGET_NAMES = ["IMU_1", "IMU_2", "IMU_3"]
+
+# Map the 1-byte DEVICE_ID from each ESP32 sketch to a logical IMU name.
+IMU_ID_MAP: Dict[int, str] = {1: "IMU_1", 2: "IMU_2", 3: "IMU_3"}
+
+# An IMU is considered "connected" if we've received a packet within this
+# many seconds (roughly 2× the 20 Hz sample period with slack).
+IMU_STALE_TIMEOUT = 2.0
 
 # ---------------------------------------------------------------------------
 # Per-mode configurations
@@ -110,8 +125,15 @@ device_filters: Dict[str, Madgwick] = {
 
 connected_clients: Set = set()
 
-# Track which IMUs are currently connected
-imu_connected: Dict[str, bool] = {name: False for name in TARGET_NAMES}
+# Timestamp (time.time()) of the most recent packet per IMU. Zero means
+# we have never heard from that IMU since startup.
+last_packet_time: Dict[str, float] = {name: 0.0 for name in TARGET_NAMES}
+
+
+def imu_is_live(name: str) -> bool:
+    """An IMU is live if we've received a packet within IMU_STALE_TIMEOUT."""
+    ts = last_packet_time[name]
+    return ts > 0.0 and (time.time() - ts) < IMU_STALE_TIMEOUT
 
 # Calibration averaging state
 calibration_collecting = False
@@ -142,60 +164,66 @@ def apply_remap(raw: np.ndarray, remap: list) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# BLE handling
+# UDP ingest — one asyncio datagram endpoint for all IMUs
 # ---------------------------------------------------------------------------
-def make_ble_callback(device_name: str):
-    """Create a BLE notification callback that updates the Madgwick filter."""
-    def callback(_sender, data: bytearray):
-        try:
-            unpacked = struct.unpack("<H6h", data)
-            accel_raw = np.array(unpacked[1:4]) * ACCEL_SCALE
-            gyro_raw = np.radians(np.array(unpacked[4:7]) * GYRO_SCALE)
+def process_imu_packet(data: bytes, addr) -> None:
+    """Parse one ESP32 UDP packet and feed it into the Madgwick pipeline."""
+    if len(data) < IMU_PACKET_SIZE:
+        return
+    try:
+        device_id, _seq, ax, ay, az, gx, gy, gz = struct.unpack(
+            IMU_PACKET_FMT, data[:IMU_PACKET_SIZE]
+        )
+    except struct.error:
+        return
 
-            remap = axis_remaps[device_name]
-            accel = apply_remap(accel_raw, remap)
-            gyro = apply_remap(gyro_raw, remap)
+    name = IMU_ID_MAP.get(device_id)
+    if name is None:
+        return
 
-            q = device_quats[device_name]
-            device_quats[device_name] = device_filters[device_name].updateIMU(
-                q, gyr=gyro, acc=accel
-            )
-        except Exception:
-            pass
-    return callback
+    # First packet from this IMU — log once so operators can see it came online.
+    if last_packet_time[name] == 0.0:
+        print(f"[UDP] {name} online from {addr[0]}:{addr[1]}")
+
+    try:
+        accel_raw = np.array([ax, ay, az], dtype=float) * ACCEL_SCALE
+        gyro_raw = np.radians(np.array([gx, gy, gz], dtype=float) * GYRO_SCALE)
+
+        remap = axis_remaps[name]
+        accel = apply_remap(accel_raw, remap)
+        gyro = apply_remap(gyro_raw, remap)
+
+        q = device_quats[name]
+        device_quats[name] = device_filters[name].updateIMU(
+            q, gyr=gyro, acc=accel
+        )
+        last_packet_time[name] = time.time()
+    except Exception as e:
+        print(f"[UDP] {name} processing error: {e}")
 
 
-async def manage_ble_device(device_name: str):
-    """Connect to one BLE IMU with automatic reconnection."""
-    from bleak import BleakScanner, BleakClient
+class IMUDatagramProtocol(asyncio.DatagramProtocol):
+    """asyncio UDP endpoint that dispatches packets to process_imu_packet."""
 
-    while True:
-        print(f"[{device_name}] Scanning...")
-        device = await BleakScanner.find_device_by_name(device_name, timeout=3.0)
-        if device:
-            print(f"[{device_name}] Found ({device.address}) — connecting...")
-            try:
-                async with BleakClient(
-                    device,
-                    timeout=10.0,
-                    disconnected_callback=lambda c: print(f"[{device_name}] Disconnected callback fired"),
-                ) as client:
-                    print(f"[{device_name}] Connected (MTU: {client.mtu_size}).")
-                    imu_connected[device_name] = True
-                    await client.start_notify(CHAR_UUID, make_ble_callback(device_name))
+    def connection_made(self, transport):
+        self.transport = transport
+        sock = transport.get_extra_info("sockname")
+        print(f"[UDP] Listening for IMU packets on {sock[0]}:{sock[1]}")
 
-                    # Keep-alive loop: poll connection faster to detect drops
-                    while client.is_connected:
-                        await asyncio.sleep(0.5)
+    def datagram_received(self, data, addr):
+        process_imu_packet(data, addr)
 
-            except Exception as e:
-                print(f"[{device_name}] Error: {e}")
-            finally:
-                imu_connected[device_name] = False
-        else:
-            print(f"[{device_name}] Not found.")
-        # Short retry delay — get back online fast
-        await asyncio.sleep(1)
+    def error_received(self, exc):
+        print(f"[UDP] Error: {exc}")
+
+
+async def start_udp_listener(udp_port: int):
+    """Bind the UDP ingest socket. Runs for the lifetime of the process."""
+    loop = asyncio.get_running_loop()
+    await loop.create_datagram_endpoint(
+        IMUDatagramProtocol,
+        local_addr=("0.0.0.0", udp_port),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -503,7 +531,7 @@ async def broadcast_loop(mock: bool, fps: int = 20):
             mock_update()
             imu_status = {name: True for name in TARGET_NAMES}
         else:
-            imu_status = {name: imu_connected[name] for name in TARGET_NAMES}
+            imu_status = {name: imu_is_live(name) for name in TARGET_NAMES}
 
         # Collect calibration samples during averaging window
         if calibration_collecting:
@@ -525,9 +553,9 @@ async def broadcast_loop(mock: bool, fps: int = 20):
         await asyncio.sleep(interval)
 
 
-async def run(port: int, mock: bool):
+async def run(port: int, udp_port: int, mock: bool):
     print(f"[SERVER] Starting on ws://localhost:{port}")
-    print(f"[SERVER] Mode: {'MOCK' if mock else 'BLE LIVE'}")
+    print(f"[SERVER] Mode: {'MOCK' if mock else 'UDP LIVE'}")
     print(f"[SERVER] Set VITE_WS_URL=ws://localhost:{port} in the frontend .env")
 
     tasks = [
@@ -535,8 +563,7 @@ async def run(port: int, mock: bool):
     ]
 
     if not mock:
-        for name in TARGET_NAMES:
-            tasks.append(asyncio.create_task(manage_ble_device(name)))
+        await start_udp_listener(udp_port)
 
     async with websockets.asyncio.server.serve(ws_handler, "0.0.0.0", port):
         await asyncio.gather(*tasks)
@@ -548,11 +575,13 @@ async def run(port: int, mock: bool):
 def main():
     parser = argparse.ArgumentParser(description="IronForm IMU → WebSocket server")
     parser.add_argument("--port", type=int, default=8765, help="WebSocket port")
-    parser.add_argument("--mock", action="store_true", help="Use synthetic data instead of BLE")
+    parser.add_argument("--udp-port", type=int, default=DEFAULT_UDP_PORT,
+                        help="UDP port for ESP32 IMU ingest")
+    parser.add_argument("--mock", action="store_true", help="Use synthetic data instead of live UDP")
     args = parser.parse_args()
 
     try:
-        asyncio.run(run(args.port, args.mock))
+        asyncio.run(run(args.port, args.udp_port, args.mock))
     except KeyboardInterrupt:
         print("\nShutdown.")
 
