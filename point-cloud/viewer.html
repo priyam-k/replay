@@ -211,6 +211,131 @@
         ['hip','rightHip'],['rightHip','rightKnee'],['rightKnee','rightAnkle'],
       ];
 
+      // Coordinate correction: CMMotionManager (Z-up) → Three.js (Y-up)
+      const QCOORD_GLOBAL = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
+
+      // ── Leg IK — 2-bone, ankle pinned to floor ─────────────────────────────
+      function _solveTwoBoneIK(rootPos, target, upper, lower, hintDir) {
+        const toTarget = target.clone().sub(rootPos);
+        const maxReach = upper + lower - 0.002;
+        if (toTarget.length() > maxReach) toTarget.setLength(maxReach);
+        const dist = Math.max(toTarget.length(), 0.001);
+        const dir  = toTarget.clone().normalize();
+
+        const cosA  = Math.max(-1, Math.min(1,
+          (upper*upper + dist*dist - lower*lower) / (2*upper*dist)));
+        const alpha = Math.acos(cosA);
+
+        // Perpendicular bend component of hintDir
+        const dot  = dir.dot(hintDir);
+        let perp   = hintDir.clone().sub(dir.clone().multiplyScalar(dot));
+        if (perp.lengthSq() < 1e-6) {
+          perp = new THREE.Vector3(0,0,1).cross(dir);
+          if (perp.lengthSq() < 1e-6) perp = new THREE.Vector3(1,0,0).cross(dir);
+        }
+        perp.normalize();
+
+        const mid = rootPos.clone()
+          .add(dir.clone().multiplyScalar(upper * Math.cos(alpha)))
+          .add(perp.clone().multiplyScalar(upper * Math.sin(alpha)));
+
+        return { mid, end: rootPos.clone().add(toTarget) };
+      }
+
+      function applyLegIK(pos, kneeHint) {
+        for (const side of ['left', 'right']) {
+          const hipJ   = side + 'Hip';
+          const kneeJ  = side + 'Knee';
+          const ankleJ = side + 'Ankle';
+          if (!pos[hipJ] || !pos[ankleJ]) continue;
+
+          // Pin ankle to floor: keep XZ from FK, clamp Y to >= 0
+          const fkAnkle = pos[ankleJ];
+          const target  = new THREE.Vector3(fkAnkle.x, Math.max(0, fkAnkle.y), fkAnkle.z);
+
+          const { mid, end } = _solveTwoBoneIK(pos[hipJ], target, 0.45, 0.45, kneeHint);
+          pos[kneeJ]  = mid;
+          pos[ankleJ] = end;
+        }
+      }
+
+      // ── Arm ragdoll — pendulum sim when no sensor present ──────────────────
+      const _ARM_GRAV = 20.0;   // effective gravity (rad/s²)
+      const _ARM_DAMP = 5.0;    // exponential damping (1/s)
+
+      const _ragdoll = {
+        leftElbow:  { dir: new THREE.Vector3(0,-1,0), angVel: new THREE.Vector3() },
+        leftWrist:  { dir: new THREE.Vector3(0,-1,0), angVel: new THREE.Vector3() },
+        rightElbow: { dir: new THREE.Vector3(0,-1,0), angVel: new THREE.Vector3() },
+        rightWrist: { dir: new THREE.Vector3(0,-1,0), angVel: new THREE.Vector3() },
+      };
+      const _GRAV_DIR = new THREE.Vector3(0,-1,0);
+      let _rdLastTime = null;
+
+      // armSegs processed in dependency order (elbow before wrist)
+      const _ARM_SEGS = [
+        { joint:'leftElbow',  parent:'leftShoulder',  sensor:'upper_arm_l', len:0.28 },
+        { joint:'leftWrist',  parent:'leftElbow',      sensor:'forearm_l',   len:0.26 },
+        { joint:'rightElbow', parent:'rightShoulder',  sensor:'upper_arm_r', len:0.28 },
+        { joint:'rightWrist', parent:'rightElbow',     sensor:'forearm_r',   len:0.26 },
+      ];
+
+      function applyArmRagdoll(pos, activeSet) {
+        const now = performance.now() / 1000;
+        const dt  = _rdLastTime !== null ? Math.min(now - _rdLastTime, 0.05) : 0.016;
+        _rdLastTime = now;
+
+        for (const seg of _ARM_SEGS) {
+          const state     = _ragdoll[seg.joint];
+          const parentPos = pos[seg.parent];
+
+          if (activeSet.has(seg.sensor)) {
+            // Sensor live — sync ragdoll so it starts from correct dir if sensor drops
+            if (parentPos && pos[seg.joint]) {
+              const fkDir = pos[seg.joint].clone().sub(parentPos);
+              if (fkDir.lengthSq() > 1e-6) { state.dir.copy(fkDir.normalize()); }
+              state.angVel.set(0,0,0);
+            }
+            continue;  // FK already positioned this joint
+          }
+
+          if (!parentPos) continue;
+
+          // Gravity torque: _GRAV_DIR × state.dir rotates dir toward down
+          const torque = _GRAV_DIR.clone().cross(state.dir).multiplyScalar(_ARM_GRAV);
+          state.angVel.addScaledVector(torque, dt);
+          state.angVel.multiplyScalar(Math.exp(-_ARM_DAMP * dt));
+
+          // Integrate angular velocity into dir
+          const angle = state.angVel.length() * dt;
+          if (angle > 1e-6) {
+            const axis = state.angVel.clone().normalize();
+            state.dir.applyQuaternion(
+              new THREE.Quaternion().setFromAxisAngle(axis, angle)
+            ).normalize();
+          }
+
+          // Re-place joint from parent along simulated dir
+          pos[seg.joint] = parentPos.clone().addScaledVector(state.dir, seg.len);
+        }
+      }
+
+      // ── Post-process FK: apply leg IK + arm ragdoll ────────────────────────
+      function postProcessFK(pos, activeSet, sensorQuats) {
+        // Knee hint: forward direction from chest quat (projected horizontal)
+        let kneeHint = new THREE.Vector3(0,0,1);
+        const rawChest = sensorQuats && sensorQuats['chest'];
+        if (rawChest) {
+          const cq = QCOORD_GLOBAL.clone().multiply(
+            new THREE.Quaternion(rawChest[0], rawChest[1], rawChest[2], rawChest[3]));
+          const fwd = new THREE.Vector3(0,0,1).applyQuaternion(cq);
+          fwd.y = 0;
+          if (fwd.lengthSq() > 1e-4) kneeHint = fwd.normalize();
+        }
+        applyLegIK(pos, kneeHint);
+        applyArmRagdoll(pos, activeSet);
+      }
+
       // ── Forward kinematics ─────────────────────────────────────────────────
       // rootPos: [x, y, z] — VIO position of the phone (= chest position)
       // sensorQuats: { sensorId: [x, y, z, w] }
@@ -421,6 +546,7 @@
         tlLabel.textContent = `${elapsed.toFixed(2)} s`;
 
         const pos = computeFK(applyYOffset(frame.root), frame.quats);
+        postProcessFK(pos, new Set(frame.active), frame.quats);
         updateSkeletonVisuals(pos, new Set(frame.active));
       }
 
@@ -497,8 +623,9 @@
         skRx++;
         if (mode === "frozen") return;   // scrubbing replays recorded frames
 
-        // Run FK and update live skeleton
+        // Run FK, post-process (leg IK + arm ragdoll), then render
         const pos = computeFK(applyYOffset(data.root), data.quats);
+        postProcessFK(pos, new Set(data.active), data.quats);
         updateSkeletonVisuals(pos, new Set(data.active));
 
         // Record skeleton timestep if recording
