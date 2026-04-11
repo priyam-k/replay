@@ -26,8 +26,13 @@ from kinematics import (
     ForwardKinematics,
     KinematicConfig,
     JointConfig,
+    JointAxisConfig,
     slerp_quat,
     average_quaternions,
+    swing_twist_decompose,
+    extract_swing_twist_angles,
+    apply_hinge_constraint,
+    AngleLowPassFilter,
 )
 from configs import ARM_CONFIG, FULL_BODY_CONFIG
 
@@ -513,6 +518,321 @@ class TestComputeFrame:
         for joint_name, coord in frame["coordinates"].items():
             assert isinstance(coord, list)
             assert len(coord) == 3
+
+
+class TestSwingTwistDecompose:
+    """Test swing-twist quaternion decomposition."""
+
+    def test_pure_twist(self):
+        """Rotation purely around the twist axis → swing is identity."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        q = Rotation.from_rotvec([0.5, 0.0, 0.0])  # 0.5 rad around X
+        q_swing, q_twist = swing_twist_decompose(q, twist_axis)
+
+        # Swing should be identity
+        assert np.linalg.norm(q_swing.as_rotvec()) < 1e-6
+        # Twist should match original
+        np.testing.assert_array_almost_equal(
+            q_twist.as_rotvec(), [0.5, 0.0, 0.0], decimal=5
+        )
+
+    def test_pure_swing(self):
+        """Rotation perpendicular to twist axis → twist is identity."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        q = Rotation.from_rotvec([0.0, 0.7, 0.0])  # Around Y
+        q_swing, q_twist = swing_twist_decompose(q, twist_axis)
+
+        # Twist should be identity
+        assert np.linalg.norm(q_twist.as_rotvec()) < 1e-6
+        # Swing should match original
+        np.testing.assert_array_almost_equal(
+            q_swing.as_rotvec(), [0.0, 0.7, 0.0], decimal=5
+        )
+
+    def test_composition_recovers_original(self):
+        """swing * twist should reconstruct the original quaternion."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        q = Rotation.from_euler("XYZ", [30, 45, -20], degrees=True)
+        q_swing, q_twist = swing_twist_decompose(q, twist_axis)
+
+        # q_swing * q_twist should equal q
+        reconstructed = q_swing * q_twist
+        dot = abs(np.dot(q.as_quat(), reconstructed.as_quat()))
+        assert dot > 0.9999
+
+    def test_twist_axis_alignment(self):
+        """Twist rotvec should be parallel to twist axis."""
+        twist_axis = np.array([0.0, 1.0, 0.0])
+        q = Rotation.from_euler("XYZ", [25, 40, -15], degrees=True)
+        q_swing, q_twist = swing_twist_decompose(q, twist_axis)
+
+        twist_rv = q_twist.as_rotvec()
+        if np.linalg.norm(twist_rv) > 1e-8:
+            twist_dir = twist_rv / np.linalg.norm(twist_rv)
+            # Should be parallel (or anti-parallel) to twist_axis
+            assert abs(abs(np.dot(twist_dir, twist_axis)) - 1.0) < 1e-5
+
+    def test_swing_orthogonal_to_twist_axis(self):
+        """Swing rotation axis should be perpendicular to twist axis."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        q = Rotation.from_euler("XYZ", [20, 35, -10], degrees=True)
+        q_swing, q_twist = swing_twist_decompose(q, twist_axis)
+
+        swing_rv = q_swing.as_rotvec()
+        if np.linalg.norm(swing_rv) > 1e-8:
+            # Swing axis should be perpendicular to twist axis
+            assert abs(np.dot(swing_rv, twist_axis)) < 1e-5
+
+    def test_identity_quaternion(self):
+        """Identity rotation decomposes to two identities."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        q = Rotation.identity()
+        q_swing, q_twist = swing_twist_decompose(q, twist_axis)
+
+        assert np.linalg.norm(q_swing.as_rotvec()) < 1e-6
+        assert np.linalg.norm(q_twist.as_rotvec()) < 1e-6
+
+    def test_180_degree_twist(self):
+        """180-degree rotation around twist axis."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        q = Rotation.from_rotvec([np.pi, 0.0, 0.0])
+        q_swing, q_twist = swing_twist_decompose(q, twist_axis)
+
+        assert np.linalg.norm(q_swing.as_rotvec()) < 1e-5
+        twist_angle = np.linalg.norm(q_twist.as_rotvec())
+        assert abs(twist_angle - np.pi) < 1e-5
+
+
+class TestExtractSwingTwistAngles:
+    """Test angle extraction from swing-twist components."""
+
+    def test_known_angles(self):
+        """Known compound rotation should produce expected angles."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        # 30° twist around X, 45° swing around Z
+        q_twist = Rotation.from_rotvec([np.radians(30), 0, 0])
+        q_swing = Rotation.from_rotvec([0, 0, np.radians(45)])
+        angles = extract_swing_twist_angles(q_swing, q_twist, twist_axis)
+
+        assert abs(angles["twist_deg"] - 30.0) < 0.1
+        assert abs(angles["swing_deg"] - 45.0) < 0.1
+
+    def test_zero_rotation(self):
+        """Identity produces zero angles."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        angles = extract_swing_twist_angles(
+            Rotation.identity(), Rotation.identity(), twist_axis
+        )
+        assert abs(angles["swing_deg"]) < 1e-5
+        assert abs(angles["twist_deg"]) < 1e-5
+
+
+class TestHingeConstraint:
+    """Test elbow hinge constraint."""
+
+    def test_pure_flexion_preserved(self):
+        """Rotation purely around hinge axis passes through unchanged."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        hinge_axis = np.array([0.0, 0.0, 1.0])
+
+        # Pure flexion: 60° around Z (the hinge axis)
+        q_swing = Rotation.from_rotvec([0, 0, np.radians(60)])
+        q_rel = q_swing  # No twist
+
+        constrained = apply_hinge_constraint(q_rel, twist_axis, hinge_axis)
+
+        # Should be nearly identical
+        dot = abs(np.dot(q_rel.as_quat(), constrained.as_quat()))
+        assert dot > 0.999
+
+    def test_off_axis_removed(self):
+        """Off-axis swing component is removed by hard hinge."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        hinge_axis = np.array([0.0, 0.0, 1.0])
+
+        # Swing with both Z (flexion) and Y (abduction) components
+        q_rel = Rotation.from_rotvec([0, 0.3, 0.5])
+
+        constrained = apply_hinge_constraint(
+            q_rel, twist_axis, hinge_axis, constraint_strength=0.0
+        )
+
+        # Decompose the constrained result — swing should only have Z component
+        q_swing_c, _ = swing_twist_decompose(constrained, twist_axis)
+        swing_rv = q_swing_c.as_rotvec()
+
+        # Y component (off-axis) should be ~0
+        assert abs(swing_rv[1]) < 1e-5
+        # Z component (on-axis) should be preserved
+        assert abs(swing_rv[2] - 0.5) < 0.1
+
+    def test_twist_preserved(self):
+        """Twist (pronation/supination) is not affected by hinge constraint."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        hinge_axis = np.array([0.0, 0.0, 1.0])
+
+        # Compound: twist + swing
+        q_twist = Rotation.from_rotvec([0.4, 0, 0])
+        q_swing = Rotation.from_rotvec([0, 0.3, 0.5])
+        q_rel = q_swing * q_twist
+
+        constrained = apply_hinge_constraint(q_rel, twist_axis, hinge_axis)
+
+        # Extract twist from constrained — should still be ~0.4 rad
+        _, q_twist_c = swing_twist_decompose(constrained, twist_axis)
+        twist_rv = q_twist_c.as_rotvec()
+        twist_angle = np.dot(twist_rv, twist_axis)
+        assert abs(twist_angle - 0.4) < 0.05
+
+    def test_soft_constraint(self):
+        """Soft constraint (strength=0.5) attenuates but doesn't remove off-axis."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        hinge_axis = np.array([0.0, 0.0, 1.0])
+
+        q_rel = Rotation.from_rotvec([0, 0.4, 0.5])
+
+        hard = apply_hinge_constraint(q_rel, twist_axis, hinge_axis, 0.0)
+        soft = apply_hinge_constraint(q_rel, twist_axis, hinge_axis, 0.5)
+
+        # Soft should be between original and hard
+        q_swing_hard, _ = swing_twist_decompose(hard, twist_axis)
+        q_swing_soft, _ = swing_twist_decompose(soft, twist_axis)
+
+        y_hard = abs(q_swing_hard.as_rotvec()[1])
+        y_soft = abs(q_swing_soft.as_rotvec()[1])
+
+        assert y_hard < 1e-5  # Hard removes Y
+        assert y_soft > y_hard  # Soft preserves some Y
+        assert y_soft < 0.4  # But less than original
+
+    def test_no_constraint(self):
+        """constraint_strength=1.0 passes through unchanged."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        hinge_axis = np.array([0.0, 0.0, 1.0])
+
+        q_rel = Rotation.from_rotvec([0.2, 0.3, 0.5])
+        result = apply_hinge_constraint(q_rel, twist_axis, hinge_axis, 1.0)
+
+        dot = abs(np.dot(q_rel.as_quat(), result.as_quat()))
+        assert dot > 0.9999
+
+    def test_identity_unchanged(self):
+        """Identity input produces identity output."""
+        twist_axis = np.array([1.0, 0.0, 0.0])
+        hinge_axis = np.array([0.0, 0.0, 1.0])
+
+        result = apply_hinge_constraint(
+            Rotation.identity(), twist_axis, hinge_axis
+        )
+        assert np.linalg.norm(result.as_rotvec()) < 1e-6
+
+
+class TestAngleLowPassFilter:
+    """Test the exponential moving average angle filter."""
+
+    def test_first_value_passthrough(self):
+        f = AngleLowPassFilter(alpha=0.3)
+        assert f.filter("test", 100.0) == 100.0
+
+    def test_smoothing(self):
+        f = AngleLowPassFilter(alpha=0.5)
+        f.filter("x", 0.0)
+        result = f.filter("x", 10.0)
+        assert abs(result - 5.0) < 1e-6  # EMA: 0 + 0.5*(10-0) = 5
+
+    def test_reset(self):
+        f = AngleLowPassFilter(alpha=0.3)
+        f.filter("x", 100.0)
+        f.reset()
+        assert f.filter("x", 50.0) == 50.0  # Fresh start
+
+
+class TestFKWithHingeConstraint:
+    """Integration tests: FK pipeline with hinge constraint and decomposed angles."""
+
+    def test_compute_frame_includes_decomposed_angles(self):
+        """compute_frame() output should include decomposed_angles for forearm."""
+        fk = ForwardKinematics(ARM_CONFIG, smooth_alpha=1.0)
+
+        rot = Rotation.from_euler("XYZ", [20, 30, 0], degrees=True)
+        sensor_data = {
+            "chest": np.array([0, 0, 0, 1]),
+            "upper_arm": np.array([0, 0, 0, 1]),
+            "forearm": rot.as_quat(),
+        }
+
+        frame = fk.compute_frame(sensor_data)
+
+        assert "decomposed_angles" in frame
+        assert "forearm" in frame["decomposed_angles"]
+        assert "swing_deg" in frame["decomposed_angles"]["forearm"]
+        assert "twist_deg" in frame["decomposed_angles"]["forearm"]
+
+    def test_hinge_constraint_affects_position(self):
+        """Hinge constraint should correct the forearm position (remove off-axis swing)."""
+        # Config WITH hinge
+        fk_hinge = ForwardKinematics(ARM_CONFIG, smooth_alpha=1.0)
+
+        # Config WITHOUT hinge
+        from configs import create_arm_config
+        config_no_hinge = create_arm_config()
+        config_no_hinge.joints["forearm"].axis_config = None
+        fk_no_hinge = ForwardKinematics(config_no_hinge, smooth_alpha=1.0)
+
+        # Apply a rotation with off-axis swing component
+        # Forearm rotated with Y component (abduction — not valid for a hinge elbow)
+        rot = Rotation.from_rotvec([0, 0.4, 0.6])
+        sensor_data = {
+            "chest": np.array([0, 0, 0, 1]),
+            "upper_arm": np.array([0, 0, 0, 1]),
+            "forearm": rot.as_quat(),
+        }
+
+        pos_hinge = fk_hinge.compute(sensor_data)
+        pos_no_hinge = fk_no_hinge.compute(sensor_data)
+
+        # Positions should differ because hinge removes the off-axis component
+        wrist_hinge = pos_hinge["forearm"]
+        wrist_no_hinge = pos_no_hinge["forearm"]
+        assert not np.allclose(wrist_hinge, wrist_no_hinge, atol=0.01)
+
+    def test_backward_compat_existing_tests_pass(self):
+        """Joints without axis_config should behave exactly as before."""
+        fk = ForwardKinematics(ARM_CONFIG, smooth_alpha=1.0)
+
+        # Identity quaternions — T-pose
+        sensor_data = {
+            "chest": np.array([0, 0, 0, 1]),
+            "upper_arm": np.array([0, 0, 0, 1]),
+            "forearm": np.array([0, 0, 0, 1]),
+        }
+
+        coordinates = fk.compute(sensor_data)
+
+        # Same expected positions as original tests
+        np.testing.assert_array_almost_equal(coordinates["root"], [0, 0, 0])
+        np.testing.assert_array_almost_equal(coordinates["chest"], [0, 0.28, 0])
+        np.testing.assert_array_almost_equal(coordinates["shoulder"], [0.15, 0.28, 0])
+        np.testing.assert_array_almost_equal(coordinates["upper_arm"], [0.45, 0.28, 0])
+        np.testing.assert_array_almost_equal(coordinates["forearm"], [0.70, 0.28, 0])
+
+    def test_set_joint_axis_config_runtime(self):
+        """Runtime axis config change should take effect on next frame."""
+        from configs import create_arm_config
+        config = create_arm_config()
+        config.joints["forearm"].axis_config = None  # Start without
+        fk = ForwardKinematics(config, smooth_alpha=1.0)
+
+        assert "forearm" not in fk.get_joint_axis_configs()
+
+        # Set at runtime
+        fk.set_joint_axis_config("forearm", JointAxisConfig(
+            twist_axis=[1, 0, 0],
+            flexion_axis=[0, 0, 1],
+            is_hinge=True,
+        ))
+
+        assert "forearm" in fk.get_joint_axis_configs()
 
 
 if __name__ == "__main__":

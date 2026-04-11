@@ -7,7 +7,7 @@ Supports:
 """
 
 import numpy as np
-from kinematics import KinematicConfig, JointConfig
+from kinematics import KinematicConfig, JointConfig, JointAxisConfig
 
 
 def create_arm_config() -> KinematicConfig:
@@ -59,7 +59,13 @@ def create_arm_config() -> KinematicConfig:
             parent="upper_arm",
             bone_length=0.25,  # Elbow to wrist
             has_sensor=True,  # IMU_3 — forearm sensor
-            rest_direction=[1.0, 0.0, 0.0]  # Horizontal right (T-pose)
+            rest_direction=[1.0, 0.0, 0.0],  # Horizontal right (T-pose)
+            axis_config=JointAxisConfig(
+                twist_axis=[1.0, 0.0, 0.0],    # Roll: bone axis (pronation/supination)
+                flexion_axis=[0.0, 0.0, 1.0],   # Pitch: elbow flexion/extension
+                is_hinge=True,
+                constraint_strength=0.0,         # Hard hinge
+            ),
         ),
     }
     
@@ -253,7 +259,13 @@ def create_leg_config() -> KinematicConfig:
             parent="upper_leg",
             bone_length=0.45,  # Knee to ankle
             has_sensor=True,  # IMU_3 — shin sensor
-            rest_direction=[0.0, -1.0, 0.0]  # Straight down (standing)
+            rest_direction=[0.0, -1.0, 0.0],  # Straight down (standing)
+            axis_config=JointAxisConfig(
+                twist_axis=[0.0, -1.0, 0.0],   # Roll: bone axis (tibial rotation)
+                flexion_axis=[1.0, 0.0, 0.0],   # Pitch: knee flexion/extension
+                is_hinge=True,
+                constraint_strength=0.0,         # Hard hinge
+            ),
         ),
     }
     

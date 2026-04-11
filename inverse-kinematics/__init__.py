@@ -43,13 +43,28 @@ Usage:
     # }
 """
 
-from kinematics import ForwardKinematics, KinematicConfig, JointConfig
+from kinematics import (
+    ForwardKinematics, InverseKinematics,
+    IKAxesConfig, IK_AXES_DEFAULT, IK_AXES_REVERSED,
+    KinematicConfig, JointConfig, JointAxisConfig,
+    swing_twist_decompose, extract_swing_twist_angles,
+    apply_hinge_constraint, AngleLowPassFilter,
+)
 from configs import ARM_CONFIG, FULL_BODY_CONFIG, create_arm_config, create_full_body_config
 
 __all__ = [
     "ForwardKinematics",
+    "InverseKinematics",
+    "IKAxesConfig",
+    "IK_AXES_DEFAULT",
+    "IK_AXES_REVERSED",
     "KinematicConfig",
     "JointConfig",
+    "JointAxisConfig",
+    "swing_twist_decompose",
+    "extract_swing_twist_angles",
+    "apply_hinge_constraint",
+    "AngleLowPassFilter",
     "ARM_CONFIG",
     "FULL_BODY_CONFIG",
     "create_arm_config",

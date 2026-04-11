@@ -40,7 +40,7 @@ function App() {
     return () => window.removeEventListener('keydown', handler);
   }, [calibrate]);
 
-  const activeCount = frame?.activeJoints.length ?? 0;
+  const activeCount = frame?.activeJoints?.length ?? 0;
 
   return (
     <div className="flex h-screen w-screen flex-col bg-iron-bg p-5 text-iron-text">

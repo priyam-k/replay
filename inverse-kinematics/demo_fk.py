@@ -11,7 +11,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, str(Path(__file__).parent))
-from kinematics import ForwardKinematics
+from kinematics import ForwardKinematics, InverseKinematics, IKAxesConfig
 from configs import ARM_CONFIG, FULL_BODY_CONFIG
 
 
@@ -221,6 +221,140 @@ def demo_sensor_flexibility():
     print("  Coordinates would represent leg joint positions")
 
 
+def demo_ik_basic():
+    """Demo 8: Inverse kinematics - reach a target with forearm roll."""
+    print("\n" + "="*60)
+    print("DEMO 8: Inverse Kinematics — Target Position + Forearm Roll")
+    print("="*60)
+
+    ik = InverseKinematics(upper_arm_length=0.30, forearm_length=0.25)
+    shoulder = np.array([0.15, 0.28, 0.0])
+
+    target = np.array([0.35, 0.10, -0.20])
+    roll = 30.0
+
+    result = ik.solve(shoulder, target, forearm_roll_deg=roll)
+    if result is None:
+        print("  Target unreachable!")
+        return
+
+    print(f"\n  Shoulder:         [{shoulder[0]:.3f}, {shoulder[1]:.3f}, {shoulder[2]:.3f}]")
+    print(f"  Target wrist:     [{target[0]:.3f}, {target[1]:.3f}, {target[2]:.3f}]")
+    print(f"  Forearm roll:     {roll}°")
+    print(f"  ---")
+    e = result["elbow_pos"]
+    w = result["wrist_pos"]
+    print(f"  Elbow position:   [{e[0]:.3f}, {e[1]:.3f}, {e[2]:.3f}]")
+    print(f"  Wrist position:   [{w[0]:.3f}, {w[1]:.3f}, {w[2]:.3f}]")
+    print(f"  Elbow bend angle: {result['elbow_angle_deg']:.1f}°")
+    print(f"  Wrist error:      {np.linalg.norm(w - target):.6f} m")
+
+
+def demo_ik_roll_comparison():
+    """Demo 9: Same target, different forearm rolls."""
+    print("\n" + "="*60)
+    print("DEMO 9: Forearm Roll Does NOT Affect Wrist Position")
+    print("="*60)
+
+    ik = InverseKinematics(upper_arm_length=0.30, forearm_length=0.25)
+    shoulder = np.array([0.15, 0.28, 0.0])
+    target = np.array([0.40, 0.15, -0.10])
+
+    for roll in [0.0, 45.0, 90.0, -30.0]:
+        result = ik.solve(shoulder, target, forearm_roll_deg=roll)
+        if result is None:
+            print(f"  Roll {roll:6.1f}°: UNREACHABLE")
+            continue
+        w = result["wrist_pos"]
+        err = np.linalg.norm(w - target)
+        print(f"  Roll {roll:6.1f}° -> elbow bend {result['elbow_angle_deg']:5.1f}°, wrist error {err:.2e} m")
+
+    print("\n  Roll only spins the forearm around its own bone axis.")
+
+
+def demo_ik_from_imu():
+    """Demo 10: IK from forearm IMU — decompose pitch/yaw/roll."""
+    print("\n" + "="*60)
+    print("DEMO 10: IK from Forearm IMU (Intrinsic Pitch->Yaw->Roll)")
+    print("="*60)
+
+    ik = InverseKinematics(upper_arm_length=0.30, forearm_length=0.25)
+    shoulder = np.array([0.15, 0.28, 0.0])
+
+    # Build a quaternion: 20° pitch (Y), 15° yaw (Z), 30° roll (X)
+    # Intrinsic YZX: R = Ry(20) * Rz(15) * Rx(30)
+    rot = Rotation.from_euler("YZX", [20, 15, 30], degrees=True)
+    forearm_quat = rot.as_quat()
+
+    print(f"  Built quat from pitch=20° yaw=15° roll=30°")
+
+    pitch, yaw, roll = ik.decompose_imu(forearm_quat)
+    print(f"  Decomposed -> pitch={pitch:.1f}°  yaw={yaw:.1f}°  roll={roll:.1f}°")
+
+    result = ik.solve_from_imu(shoulder, forearm_quat)
+    if result is None:
+        print("  Target unreachable!")
+        return
+    e = result["elbow_pos"]
+    w = result["wrist_pos"]
+    print(f"  Elbow:  [{e[0]:.3f}, {e[1]:.3f}, {e[2]:.3f}]")
+    print(f"  Wrist:  [{w[0]:.3f}, {w[1]:.3f}, {w[2]:.3f}]")
+    print(f"  Elbow bend: {result['elbow_angle_deg']:.1f}°")
+
+
+def demo_ik_roll_swaps_axes():
+    """Demo 11: Roll at 90° swaps pitch and yaw roles."""
+    print("\n" + "="*60)
+    print("DEMO 11: Roll Rotates the Pitch/Yaw Frame")
+    print("="*60)
+
+    ik = InverseKinematics(upper_arm_length=0.30, forearm_length=0.25)
+
+    # Pure pitch 30° (up/down), no roll
+    rot_no_roll = Rotation.from_euler("YZX", [30, 0, 0], degrees=True)
+    p, y, r = ik.decompose_imu(rot_no_roll.as_quat())
+    bone_dir_no_roll = Rotation.from_euler("YZX", [30, 0, 0], degrees=True).apply([1, 0, 0])
+    print(f"  No roll:   pitch={p:5.1f}°  yaw={y:5.1f}°  roll={r:5.1f}°")
+    print(f"             bone dir = [{bone_dir_no_roll[0]:.3f}, {bone_dir_no_roll[1]:.3f}, {bone_dir_no_roll[2]:.3f}]")
+
+    # Same physical movement but with 90° roll — pitch becomes yaw
+    rot_with_roll = Rotation.from_euler("YZX", [0, 30, 90], degrees=True)
+    p2, y2, r2 = ik.decompose_imu(rot_with_roll.as_quat())
+    bone_dir_with_roll = Rotation.from_euler("YZX", [0, 30, 0], degrees=True).apply([1, 0, 0])
+    print(f"  90° roll:  pitch={p2:5.1f}°  yaw={y2:5.1f}°  roll={r2:5.1f}°")
+    print(f"             bone dir = [{bone_dir_with_roll[0]:.3f}, {bone_dir_with_roll[1]:.3f}, {bone_dir_with_roll[2]:.3f}]")
+
+    print("\n  With 90° roll, what was a 30° pitch (up/down) is now a")
+    print("  30° yaw (side to side). The intrinsic decomposition")
+    print("  handles this automatically.")
+
+
+def demo_ik_reversed_axes():
+    """Demo 12: Reversed axes config swaps pitch and yaw."""
+    print("\n" + "="*60)
+    print("DEMO 12: Reversed Axes Config (Swap Pitch <-> Yaw)")
+    print("="*60)
+
+    axes_default = IKAxesConfig()
+    axes_reversed = axes_default.reversed()
+
+    print(f"  Default:  euler={axes_default.euler_sequence}  (pitch={axes_default.pitch_axis}, yaw={axes_default.yaw_axis})")
+    print(f"  Reversed: euler={axes_reversed.euler_sequence}  (pitch={axes_reversed.pitch_axis}, yaw={axes_reversed.yaw_axis})")
+
+    ik_default = InverseKinematics(0.30, 0.25, axes=axes_default)
+    ik_reversed = InverseKinematics(0.30, 0.25, axes=axes_reversed)
+
+    rot = Rotation.from_euler("YZX", [25, 10, 40], degrees=True)
+    quat = rot.as_quat()
+
+    p1, y1, r1 = ik_default.decompose_imu(quat)
+    p2, y2, r2 = ik_reversed.decompose_imu(quat)
+
+    print(f"\n  Same quat, default axes:  pitch={p1:5.1f}°  yaw={y1:5.1f}°  roll={r1:5.1f}°")
+    print(f"  Same quat, reversed axes: pitch={p2:5.1f}°  yaw={y2:5.1f}°  roll={r2:5.1f}°")
+    print("\n  Reversing swaps which physical direction is 'up/down' vs 'side to side'.")
+
+
 if __name__ == "__main__":
     try:
         demo_basic_arm()
@@ -230,11 +364,16 @@ if __name__ == "__main__":
         demo_sparse_input()
         demo_full_body()
         demo_sensor_flexibility()
-        
+        demo_ik_basic()
+        demo_ik_roll_comparison()
+        demo_ik_from_imu()
+        demo_ik_roll_swaps_axes()
+        demo_ik_reversed_axes()
+
         print("\n" + "="*60)
-        print("✅ All demos completed successfully!")
+        print("All demos completed successfully!")
         print("="*60 + "\n")
     except Exception as e:
-        print(f"\n❌ Error: {e}")
+        print(f"\nError: {e}")
         import traceback
         traceback.print_exc()

@@ -36,7 +36,7 @@ import websockets.asyncio.server
 
 # Add inverse-kinematics to path so we can import the FK engine
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "inverse-kinematics"))
-from kinematics import ForwardKinematics, average_quaternions
+from kinematics import ForwardKinematics, JointAxisConfig, average_quaternions
 from configs import create_arm_config, create_leg_config
 
 # ---------------------------------------------------------------------------
@@ -299,6 +299,7 @@ def quats_to_frame() -> dict:
         "joints": joints,
         "activeJoints": active_joints,
         "euler_angles": euler_angles,
+        "decomposed_angles": frame.get("decomposed_angles", {}),
     }
 
 
@@ -374,6 +375,10 @@ async def ws_handler(websocket):
             "mode": current_mode,
             "imu_labels": MODE_CONFIGS[current_mode]["imu_labels"],
         }))
+        await websocket.send(json.dumps({
+            "type": "axis_configs",
+            "configs": get_axis_config_dict(),
+        }))
 
         async for msg in websocket:
             if msg == "calibrate":
@@ -395,6 +400,17 @@ async def ws_handler(websocket):
                 handle_remap(msg)
                 # Broadcast updated remaps to all clients
                 payload = json.dumps({"type": "axis_remaps", "remaps": get_remap_labels()})
+                await asyncio.gather(
+                    *(ws.send(payload) for ws in connected_clients),
+                    return_exceptions=True,
+                )
+            elif msg.startswith("axis_config:"):
+                handle_axis_config(msg)
+                # Broadcast updated axis configs to all clients
+                payload = json.dumps({
+                    "type": "axis_configs",
+                    "configs": get_axis_config_dict(),
+                })
                 await asyncio.gather(
                     *(ws.send(payload) for ws in connected_clients),
                     return_exceptions=True,
@@ -442,6 +458,41 @@ def get_remap_labels() -> Dict[str, list]:
     for imu_name, remap in axis_remaps.items():
         result[imu_name] = [reverse.get(tuple(r), "0" if r[0] == 0 else "+X") for r in remap]
     return result
+
+
+def handle_axis_config(msg: str):
+    """Parse and apply per-joint axis config.
+
+    Format: axis_config:JOINT:tx,ty,tz:fx,fy,fz:hinge:strength
+    Example: axis_config:forearm:1,0,0:0,0,1:true:0.0
+    """
+    try:
+        parts = msg.split(":")
+        joint_name = parts[1]
+        twist = [float(x) for x in parts[2].split(",")]
+        flexion = [float(x) for x in parts[3].split(",")]
+        is_hinge = parts[4].lower() == "true"
+        strength = float(parts[5])
+
+        cfg = JointAxisConfig(
+            twist_axis=twist,
+            flexion_axis=flexion,
+            is_hinge=is_hinge,
+            constraint_strength=strength,
+        )
+        fk_engine.set_joint_axis_config(joint_name, cfg)
+        print(f"[AXIS] {joint_name} -> twist={twist}, flex={flexion}, "
+              f"hinge={is_hinge}, strength={strength}")
+    except Exception as e:
+        print(f"[AXIS] Error: {e}")
+
+
+def get_axis_config_dict() -> Dict[str, dict]:
+    """Return current axis configs as JSON-serializable dicts."""
+    return {
+        name: cfg.to_dict()
+        for name, cfg in fk_engine.get_joint_axis_configs().items()
+    }
 
 
 async def broadcast_loop(mock: bool, fps: int = 20):
