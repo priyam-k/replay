@@ -210,12 +210,27 @@
       const HEADER = 96;
       const PT_SZ  = 15;
 
+      // Latest camera pose — exposed as a JS event so the skeleton layer
+      // (or any other script on the page) can subscribe without touching this file.
+      //
+      //   window.addEventListener('arcamera', e => {
+      //     const { ts, position, quaternion, matrix } = e.detail;
+      //     // position:   { x, y, z }            — world-space metres
+      //     // quaternion: { x, y, z, w }          — ARKit world-space orientation
+      //     // matrix:     Float32Array[16]         — full 4×4 column-major transform
+      //     // ts:         number                   — ARKit frame timestamp (seconds)
+      //   });
+      //
+      const camEvent = new CustomEvent("arcamera", { detail: null });
+
       function handleBinaryFrame(buf) {
         if (buf.byteLength < HEADER) return;
         const view = new DataView(buf);
         if (view.getUint32(0, true) !== MAGIC) return;
 
-        const mat   = new Float32Array(buf, 12, 16);
+        const ts   = view.getFloat64(4,  true);                  // ARKit timestamp
+        const mat  = new Float32Array(buf, 12, 16);              // 4×4 column-major
+        const quat = new Float32Array(buf, 76, 4);               // XYZW
         const count = view.getUint32(92, true);
         if (buf.byteLength < HEADER + count * PT_SZ) return;
 
@@ -257,6 +272,16 @@
         rx++;
         lastTs = performance.now();
         camMarker.position.set(mat[12], mat[13], mat[14]);
+
+        // Dispatch arcamera event — skeleton integration subscribes to this
+        camEvent.detail = {
+          ts,
+          position:   { x: mat[12], y: mat[13], z: mat[14] },
+          quaternion: { x: quat[0], y: quat[1], z: quat[2], w: quat[3] },
+          matrix:     mat,
+        };
+        window.dispatchEvent(camEvent);
+
         updateHud();
       }
 
