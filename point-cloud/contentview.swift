@@ -81,6 +81,11 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
 
     func bind(session: ARSession) {
         let config = ARWorldTrackingConfiguration()
+        // Scene mesh reconstruction (LiDAR). Gives ARMeshAnchor updates with real geometry.
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            config.sceneReconstruction = .mesh
+        }
+        // Keep depth for any non-mesh fallback paths.
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth) {
             config.frameSemantics.insert(.smoothedSceneDepth)
         } else if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
@@ -176,6 +181,109 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {}
+
+    func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
+        for anchor in anchors.compactMap({ $0 as? ARMeshAnchor }) {
+            buildAndSendMesh(anchor: anchor)
+        }
+    }
+
+    func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
+        for anchor in anchors.compactMap({ $0 as? ARMeshAnchor }) {
+            buildAndSendMesh(anchor: anchor)
+        }
+    }
+
+    // MARK: Mesh
+
+    private func buildAndSendMesh(anchor: ARMeshAnchor) {
+        guard let task = wsTask else { return }
+        let frame = buildMeshFrame(anchor: anchor)
+        task.send(.data(frame)) { err in
+            if let err = err {
+                print("[WS mesh] \(err.localizedDescription)")
+            }
+        }
+    }
+
+    /// Binary mesh frame layout (little-endian):
+    ///   u32   magic = 0x4d455348 ("MESH")
+    ///   u8[16] anchorUUID
+    ///   u32   vertexCount
+    ///   u32   faceCount
+    ///   f32[16] anchorTransform (col-major 4×4, local→world)
+    ///   --- 92 B header ---
+    ///   f32[vertexCount×3]  vertex positions (anchor local space)
+    ///   f32[vertexCount×3]  vertex normals   (anchor local space)
+    ///   u32[faceCount×3]    triangle indices
+    private func buildMeshFrame(anchor: ARMeshAnchor) -> Data {
+        let vSrc = anchor.geometry.vertices   // Float3, anchor-local
+        let nSrc = anchor.geometry.normals    // Float3, anchor-local
+        let fSrc = anchor.geometry.faces      // triangle index list
+
+        let vertexCount = UInt32(vSrc.count)
+        let faceCount   = UInt32(fSrc.count)
+
+        var frame = Data()
+        frame.reserveCapacity(92 + Int(vertexCount) * 24 + Int(faceCount) * 12)
+
+        // magic
+        var magic: UInt32 = 0x4d455348
+        withUnsafeBytes(of: &magic) { frame.append(contentsOf: $0) }
+
+        // UUID (16 bytes)
+        withUnsafeBytes(of: anchor.identifier.uuid) { frame.append(contentsOf: $0) }
+
+        // counts
+        var vc = vertexCount, fc = faceCount
+        withUnsafeBytes(of: &vc) { frame.append(contentsOf: $0) }
+        withUnsafeBytes(of: &fc) { frame.append(contentsOf: $0) }
+
+        // anchor transform (col-major)
+        let t = anchor.transform
+        let tf: [Float32] = [
+            t.columns.0.x, t.columns.0.y, t.columns.0.z, t.columns.0.w,
+            t.columns.1.x, t.columns.1.y, t.columns.1.z, t.columns.1.w,
+            t.columns.2.x, t.columns.2.y, t.columns.2.z, t.columns.2.w,
+            t.columns.3.x, t.columns.3.y, t.columns.3.z, t.columns.3.w,
+        ]
+        tf.withUnsafeBytes { frame.append(contentsOf: $0) }
+
+        // vertices (stride may be 16 with padding; read only xyz)
+        let vPtr = vSrc.buffer.contents().advanced(by: vSrc.offset)
+        for i in 0..<Int(vertexCount) {
+            let p = vPtr.advanced(by: i * vSrc.stride).assumingMemoryBound(to: Float32.self)
+            var x = p[0], y = p[1], z = p[2]
+            withUnsafeBytes(of: &x) { frame.append(contentsOf: $0) }
+            withUnsafeBytes(of: &y) { frame.append(contentsOf: $0) }
+            withUnsafeBytes(of: &z) { frame.append(contentsOf: $0) }
+        }
+
+        // normals
+        let nPtr = nSrc.buffer.contents().advanced(by: nSrc.offset)
+        for i in 0..<Int(vertexCount) {
+            let p = nPtr.advanced(by: i * nSrc.stride).assumingMemoryBound(to: Float32.self)
+            var nx = p[0], ny = p[1], nz = p[2]
+            withUnsafeBytes(of: &nx) { frame.append(contentsOf: $0) }
+            withUnsafeBytes(of: &ny) { frame.append(contentsOf: $0) }
+            withUnsafeBytes(of: &nz) { frame.append(contentsOf: $0) }
+        }
+
+        // face indices — always emit as u32 regardless of source width
+        let fPtr = fSrc.buffer.contents()
+        let totalIdx = Int(faceCount) * fSrc.indexCountPerPrimitive
+        for i in 0..<totalIdx {
+            var idx: UInt32
+            if fSrc.bytesPerIndex == 2 {
+                idx = UInt32(fPtr.advanced(by: i * 2).assumingMemoryBound(to: UInt16.self).pointee)
+            } else {
+                idx = fPtr.advanced(by: i * 4).assumingMemoryBound(to: UInt32.self).pointee
+            }
+            withUnsafeBytes(of: &idx) { frame.append(contentsOf: $0) }
+        }
+
+        return frame
+    }
 
     // MARK: Color sampling (sparse fallback)
 
@@ -360,12 +468,11 @@ final class ARCoordinator: NSObject, ARSessionDelegate, URLSessionWebSocketDeleg
         var numPoints: UInt32 = 0
         var mode = "none"
 
-        if let depth = frame.smoothedSceneDepth ?? frame.sceneDepth {
-            let (n, blob) = buildDenseCloudBinary(frame: frame, depthData: depth)
-            numPoints = n
-            pointBlob = blob
-            mode = "lidar"
-        } else if let cloud = frame.rawFeaturePoints {
+        // When mesh reconstruction is active (LiDAR), ARMeshAnchor callbacks handle
+        // the geometry — we just send a camera-pose frame with 0 points here.
+        // Fall back to sparse feature points on non-LiDAR devices.
+        let hasMesh = ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh)
+        if !hasMesh, let cloud = frame.rawFeaturePoints {
             let pixelBuffer = frame.capturedImage
             CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
             pointBlob.reserveCapacity(cloud.points.count * 15)

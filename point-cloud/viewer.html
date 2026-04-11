@@ -75,6 +75,15 @@
       scene.add(new THREE.GridHelper(2, 20, 0x3c5f9e, 0x223352));
       scene.add(new THREE.AxesHelper(0.3));
 
+      // Lights for mesh rendering
+      scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+      const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+      sun.position.set(2, 4, 2);
+      scene.add(sun);
+      const fill = new THREE.DirectionalLight(0x8899ff, 0.3);
+      fill.position.set(-2, 1, -2);
+      scene.add(fill);
+
       // Accumulated ring buffer — holds up to MAX_PTS world-space points.
       // New points overwrite the oldest slot when the buffer is full.
       const MAX_PTS = 200_000;
@@ -107,6 +116,9 @@
         writePt = 0;
         filledPts = 0;
         cloudGeometry.setDrawRange(0, 0);
+        meshObjects.forEach(m => scene.remove(m));
+        meshObjects.clear();
+        meshReceived = false;
       }
 
       const camMarker = new THREE.Mesh(
@@ -126,37 +138,106 @@
         hud.textContent = [
           `ws: ${connected ? "connected" : "disconnected"}`,
           `rx: ${rx}  age_ms: ${age >= 0 ? age : "-"}`,
-          `accumulated: ${filledPts.toLocaleString()} / ${MAX_PTS.toLocaleString()}`,
-          `last frame: ${lastPts} pts`,
+          meshReceived
+            ? `mesh anchors: ${meshObjects.size}`
+            : `accumulated: ${filledPts.toLocaleString()} / ${MAX_PTS.toLocaleString()}`,
+          meshReceived ? `[C] clear mesh` : `last frame: ${lastPts} pts  [C] clear`,
           `errors: ${errors}`,
           `[C] clear cloud`,
         ].join("\n");
       }
 
-      // Binary frame layout (little-endian) — matches contentview.swift:
-      //   u32  magic  = 0x41524b54 ("ARKT")
-      //   f64  timestamp
-      //   f32  cameraMatrix[16]  (col-major)
-      //   f32  quatXYZW[4]
-      //   u32  pointCount
-      //   pointCount × { f32 x, f32 y, f32 z, u8 r, u8 g, u8 b }  (15 bytes)
-      const HEADER_BYTES = 96;
-      const POINT_BYTES = 15;
-      const MAGIC = 0x41524b54;
+      // ── Frame format constants ──────────────────────────────────────────────────
+      // ARKT (camera pose + optional sparse points):
+      //   u32 magic=0x41524b54 | f64 ts | f32[16] camMat | f32[4] quat | u32 count
+      //   count × { f32 x,y,z  u8 r,g,b }   (15 B each)
+      const ARKT_MAGIC   = 0x41524b54;
+      const ARKT_HEADER  = 96;
+      const POINT_BYTES  = 15;
 
-      function handleBinaryFrame(buf) {
-        if (buf.byteLength < HEADER_BYTES) return;
-        const view = new DataView(buf);
-        if (view.getUint32(0, true) !== MAGIC) return;
+      // MESH (ARMeshAnchor geometry):
+      //   u32 magic=0x4d455348 | u8[16] uuid | u32 vertexCount | u32 faceCount
+      //   f32[16] anchorTransform
+      //   --- 92 B header ---
+      //   f32[vCount×3] positions (local) | f32[vCount×3] normals (local)
+      //   u32[fCount×3] indices
+      const MESH_MAGIC  = 0x4d455348;
+      const MESH_HEADER = 92;
 
-        // mat at offset 12 — 4-byte aligned.
-        const mat = new Float32Array(buf, 12, 16);
+      // ── Mesh anchor store ───────────────────────────────────────────────────────
+      const meshMat = new THREE.MeshStandardMaterial({
+        color: 0xc8d8e8,
+        roughness: 0.75,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+      });
+      const meshObjects = new Map(); // uuid → THREE.Mesh
+      let meshReceived = false;
+
+      function handleMeshFrame(buf, view) {
+        if (buf.byteLength < MESH_HEADER) return;
+
+        // UUID: 16 bytes at offset 4
+        const uuidArr = new Uint8Array(buf, 4, 16);
+        const uuid = Array.from(uuidArr).map(b => b.toString(16).padStart(2, "0")).join("");
+
+        const vertexCount = view.getUint32(20, true);
+        const faceCount   = view.getUint32(24, true);
+        const expected = MESH_HEADER + vertexCount * 24 + faceCount * 12;
+        if (buf.byteLength < expected) return;
+
+        // Transform at offset 28 (64 B, 4-byte aligned)
+        const transform = new Float32Array(buf, 28, 16);
+
+        // Positions, normals, indices
+        const vOff = MESH_HEADER;
+        const nOff = vOff + vertexCount * 12;
+        const iOff = nOff + vertexCount * 12;
+        const positions = new Float32Array(buf, vOff, vertexCount * 3);
+        const normals   = new Float32Array(buf, nOff, vertexCount * 3);
+        const indices   = new Uint32Array(buf,  iOff, faceCount * 3);
+
+        // First mesh frame — clear any stale point cloud
+        if (!meshReceived) {
+          meshReceived = true;
+          clearCloud();
+        }
+
+        if (!meshObjects.has(uuid)) {
+          const geo  = new THREE.BufferGeometry();
+          const mesh = new THREE.Mesh(geo, meshMat);
+          mesh.matrixAutoUpdate = false;
+          scene.add(mesh);
+          meshObjects.set(uuid, mesh);
+        }
+
+        const meshObj = meshObjects.get(uuid);
+        const geo = meshObj.geometry;
+        geo.setAttribute("position", new THREE.BufferAttribute(positions.slice(), 3));
+        geo.setAttribute("normal",   new THREE.BufferAttribute(normals.slice(), 3));
+        geo.setIndex(new THREE.BufferAttribute(indices.slice(), 1));
+        geo.computeBoundingSphere();
+
+        // Three.js Matrix4.fromArray is column-major — same as ARKit. Direct copy.
+        meshObj.matrix.fromArray(transform);
+        meshObj.matrixWorldNeedsUpdate = true;
+
+        rx += 1;
+        lastTs = performance.now();
+        lastPts = meshObjects.size; // repurpose field for anchor count
+        updateHud();
+      }
+
+      function handleARKTFrame(buf, view) {
+        if (buf.byteLength < ARKT_HEADER) return;
+
+        const mat   = new Float32Array(buf, 12, 16);
         const count = view.getUint32(92, true);
-        if (buf.byteLength < HEADER_BYTES + count * POINT_BYTES) return;
+        if (buf.byteLength < ARKT_HEADER + count * POINT_BYTES) return;
 
-        // Write incoming points into the ring buffer.
+        // Write incoming points into the ring buffer (sparse fallback on non-LiDAR).
         for (let i = 0; i < count; i += 1) {
-          const base = HEADER_BYTES + i * POINT_BYTES;
+          const base = ARKT_HEADER + i * POINT_BYTES;
           const slot = (writePt % MAX_PTS) * 3;
           accPos[slot]     = view.getFloat32(base + 0, true);
           accPos[slot + 1] = view.getFloat32(base + 4, true);
@@ -166,19 +247,27 @@
           accCol[slot + 2] = view.getUint8(base + 14) / 255;
           writePt++;
         }
-        filledPts = Math.min(filledPts + count, MAX_PTS);
-
-        posAttr.needsUpdate = true;
-        colAttr.needsUpdate = true;
-        cloudGeometry.setDrawRange(0, filledPts);
-        cloudGeometry.computeBoundingSphere();
+        if (count > 0) {
+          filledPts = Math.min(filledPts + count, MAX_PTS);
+          posAttr.needsUpdate = true;
+          colAttr.needsUpdate = true;
+          cloudGeometry.setDrawRange(0, filledPts);
+          cloudGeometry.computeBoundingSphere();
+        }
 
         lastPts = count;
         rx += 1;
         lastTs = performance.now();
-
         camMarker.position.set(mat[12], mat[13], mat[14]);
         updateHud();
+      }
+
+      function handleBinaryFrame(buf) {
+        if (buf.byteLength < 4) return;
+        const view  = new DataView(buf);
+        const magic = view.getUint32(0, true);
+        if      (magic === ARKT_MAGIC) handleARKTFrame(buf, view);
+        else if (magic === MESH_MAGIC) handleMeshFrame(buf, view);
       }
 
       function connect() {
