@@ -227,10 +227,20 @@
 
         const IDENTITY = new THREE.Quaternion();
 
+        // CMMotionManager (and MPU DMP) emit quaternions in a Z-up reference frame
+        // (world Z = vertical), but Three.js is Y-up.  A -90° rotation about X maps
+        // the Z-up basis to the Y-up basis: Z→Y, Y→-Z.
+        // Pre-multiplying every sensor quaternion by this constant correction means
+        // an upright standing person (Q_raw ≈ +90° about X in CMMotion) becomes
+        // identity in Three.js, and REST_OFFSET Y-axis offsets point the right way.
+        const QCOORD = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2); // -90° X
+
         function getQ(sensorId) {
           if (!sensorId) return null;
           const q = sensorQuats[sensorId];
-          return q ? new THREE.Quaternion(q[0], q[1], q[2], q[3]) : null;
+          if (!q) return null;
+          // QCOORD * Q_raw  — converts Z-up sensor frame → Y-up Three.js frame
+          return QCOORD.clone().multiply(new THREE.Quaternion(q[0], q[1], q[2], q[3]));
         }
 
         // Hip is derived from VIO chest position: hip = chest - chestRot.apply(chestOffset)
