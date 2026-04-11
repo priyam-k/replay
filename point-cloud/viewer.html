@@ -21,13 +21,31 @@
         z-index: 10; pointer-events: none;
       }
       #hint {
-        position: fixed; bottom: 12px; left: 12px;
+        position: fixed; bottom: 72px; left: 12px;
         background: rgba(3, 7, 18, 0.75);
         border: 1px solid rgba(120, 154, 214, 0.45);
         border-radius: 10px; padding: 8px 10px;
         font-size: 11px; color: #a9bfe8; line-height: 1.6;
         z-index: 10; pointer-events: none;
       }
+      /* ── Timeline scrubber (visible only in frozen / replay mode) ── */
+      #timeline {
+        display: none;
+        position: fixed; bottom: 0; left: 0; right: 0;
+        background: rgba(3, 7, 18, 0.88);
+        border-top: 1px solid rgba(120, 154, 214, 0.35);
+        padding: 10px 16px 12px;
+        z-index: 20;
+        align-items: center; gap: 12px;
+      }
+      #timeline.visible { display: flex; }
+      #tl-label {
+        font-size: 11px; color: #a9bfe8; white-space: nowrap; min-width: 80px;
+      }
+      #tl-slider {
+        flex: 1; accent-color: #5ec2f0; cursor: pointer;
+      }
+      #tl-total { font-size: 11px; color: #6a7fa8; white-space: nowrap; }
     </style>
   </head>
   <body>
@@ -36,7 +54,12 @@
     <div id="hint">
       Drag to orbit · Scroll to zoom<br>
       [R] record/stop · [L] go live · [S] save · [C] clear<br>
-      Drag a saved .pcrec file to reload
+      Drag a .ironform file to reload a saved session
+    </div>
+    <div id="timeline">
+      <span id="tl-label">0.0 s</span>
+      <input id="tl-slider" type="range" min="0" max="1000" value="0" step="1">
+      <span id="tl-total">0.0 s</span>
     </div>
 
     <script type="importmap">
@@ -49,8 +72,12 @@
       import * as THREE from 'three';
       import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-      const app = document.getElementById("app");
-      const hud = document.getElementById("hud");
+      const app      = document.getElementById("app");
+      const hud      = document.getElementById("hud");
+      const timeline = document.getElementById("timeline");
+      const tlSlider = document.getElementById("tl-slider");
+      const tlLabel  = document.getElementById("tl-label");
+      const tlTotal  = document.getElementById("tl-total");
 
       // ── Scene ──────────────────────────────────────────────────────────────
       const scene = new THREE.Scene();
@@ -68,10 +95,10 @@
       controls.enableDamping = true;
       controls.dampingFactor = 0.06;
 
-      scene.add(new THREE.GridHelper(4, 40, 0x3c5f9e, 0x223352));
+      scene.add(new THREE.GridHelper(6, 60, 0x3c5f9e, 0x223352));
       scene.add(new THREE.AxesHelper(0.3));
 
-      // ── Gaussian-disk shader (shared by live + frozen cloud) ───────────────
+      // ── Gaussian-disk point shader ─────────────────────────────────────────
       function makeSplatMaterial() {
         return new THREE.ShaderMaterial({
           uniforms: { baseSize: { value: 9.0 } },
@@ -95,53 +122,217 @@
               gl_FragColor = vec4(vColor, exp(-r2 * 2.5));
             }
           `,
-          transparent: true,
-          depthWrite:  false,
-          vertexColors: false,
+          transparent: true, depthWrite: false, vertexColors: false,
         });
       }
 
-      // ── Live ring buffer (streaming preview) ──────────────────────────────
+      // ── Live ring buffer ───────────────────────────────────────────────────
       const MAX_LIVE = 300_000;
       const livePos  = new Float32Array(MAX_LIVE * 3);
       const liveCol  = new Float32Array(MAX_LIVE * 3);
-      let   liveWrite  = 0;
-      let   liveFilled = 0;
+      let   liveWrite  = 0, liveFilled = 0;
 
       const livePosAttr = new THREE.BufferAttribute(livePos, 3);
       const liveColAttr = new THREE.BufferAttribute(liveCol, 3);
       livePosAttr.setUsage(THREE.DynamicDrawUsage);
       liveColAttr.setUsage(THREE.DynamicDrawUsage);
-
       const liveGeo = new THREE.BufferGeometry();
       liveGeo.setAttribute("position", livePosAttr);
       liveGeo.setAttribute("color",    liveColAttr);
       liveGeo.setDrawRange(0, 0);
-
       const liveCloud = new THREE.Points(liveGeo, makeSplatMaterial());
       scene.add(liveCloud);
 
-      // ── Recording buffer (static, grows until stopped) ────────────────────
-      // Pre-allocated for 500k pts (~6 MB each for pos/col) — covers ~25 s at 10 Hz.
-      // Raise MAX_REC if you need longer takes.
+      // ── Recording buffers ──────────────────────────────────────────────────
       const MAX_REC = 500_000;
       const recPos  = new Float32Array(MAX_REC * 3);
       const recCol  = new Float32Array(MAX_REC * 3);
-      let   recCount = 0;   // points written so far
+      let   recCount = 0;
 
-      // Frozen point cloud (shown after recording stops)
+      // Skeleton frames: array of {ts, root, quats, active}
+      // (raw sensor data, FK computed on demand in viewer)
+      let recSkelFrames = [];
+
       let frozenCloud = null;
 
+      // ── Skeleton constants (ported from defaultPose.ts) ────────────────────
+      const SK_PARENT = {
+        hip: null, chest: 'hip', neck: 'chest', head: 'neck',
+        leftShoulder: 'chest',  leftElbow: 'leftShoulder',  leftWrist: 'leftElbow',
+        rightShoulder: 'chest', rightElbow: 'rightShoulder', rightWrist: 'rightElbow',
+        leftHip: 'hip',  leftKnee: 'leftHip',   leftAnkle: 'leftKnee',
+        rightHip: 'hip', rightKnee: 'rightHip', rightAnkle: 'rightKnee',
+      };
+
+      // Offset of each joint relative to its parent in the anatomical rest pose (metres, Y-up).
+      const SK_OFFSET = {
+        hip:           [0,     0,     0],   // root — placed directly from VIO
+        chest:         [0,  0.28,     0],
+        neck:          [0,  0.15,     0],
+        head:          [0,  0.13,     0],
+        leftShoulder:  [-0.20, 0.10,  0],
+        leftElbow:     [0,  -0.28,    0],
+        leftWrist:     [0,  -0.26,    0],
+        rightShoulder: [0.20,  0.10,  0],
+        rightElbow:    [0,  -0.28,    0],
+        rightWrist:    [0,  -0.26,    0],
+        leftHip:       [-0.10, 0,     0],
+        leftKnee:      [0,  -0.45,    0],
+        leftAnkle:     [0,  -0.45,    0],
+        rightHip:      [0.10,  0,     0],
+        rightKnee:     [0,  -0.45,    0],
+        rightAnkle:    [0,  -0.45,    0],
+      };
+
+      // Which sensor ID (from skeleton_server) drives each joint's world rotation.
+      // Joints without a sensor inherit from their parent (stiff / rigid).
+      const SK_SENSOR = {
+        hip: null, neck: null, head: null,
+        chest: 'chest',
+        leftShoulder: null,  leftElbow:  'upper_arm_l', leftWrist:  'forearm_l',
+        rightShoulder: null, rightElbow: 'upper_arm_r', rightWrist: 'forearm_r',
+        leftHip: null,  leftKnee:  'upper_leg_l', leftAnkle:  'lower_leg_l',
+        rightHip: null, rightKnee: 'upper_leg_r', rightAnkle: 'lower_leg_r',
+      };
+
+      const SK_ORDER = [
+        'hip','chest','neck','head',
+        'leftShoulder','leftElbow','leftWrist',
+        'rightShoulder','rightElbow','rightWrist',
+        'leftHip','leftKnee','leftAnkle',
+        'rightHip','rightKnee','rightAnkle',
+      ];
+
+      const SK_BONES = [
+        ['hip','chest'],['chest','neck'],['neck','head'],
+        ['chest','leftShoulder'],['leftShoulder','leftElbow'],['leftElbow','leftWrist'],
+        ['chest','rightShoulder'],['rightShoulder','rightElbow'],['rightElbow','rightWrist'],
+        ['hip','leftHip'],['leftHip','leftKnee'],['leftKnee','leftAnkle'],
+        ['hip','rightHip'],['rightHip','rightKnee'],['rightKnee','rightAnkle'],
+      ];
+
+      // ── Forward kinematics ─────────────────────────────────────────────────
+      // rootPos: [x, y, z] — VIO position of the phone (= chest position)
+      // sensorQuats: { sensorId: [x, y, z, w] }
+      // Returns { jointName: THREE.Vector3 }
+      //
+      // Convention: sensors give ABSOLUTE world-space orientation (CMMotionManager /
+      // MPU DMP mode). The world rotation at each joint = sensor quat if present,
+      // else inherited from parent. The child position = parent_pos +
+      // worldRot_of_parent.apply(child_offset). T-pose calibration can be added
+      // later by pre-multiplying by the inverse of the T-pose reading.
+      function computeFK(rootPos, sensorQuats) {
+        const pos = {};  // joint → THREE.Vector3
+        const rot = {};  // joint → THREE.Quaternion (world-space)
+
+        const IDENTITY = new THREE.Quaternion();
+
+        function getQ(sensorId) {
+          if (!sensorId) return null;
+          const q = sensorQuats[sensorId];
+          return q ? new THREE.Quaternion(q[0], q[1], q[2], q[3]) : null;
+        }
+
+        // Hip is derived from VIO chest position: hip = chest - chestRot.apply(chestOffset)
+        const chestQ = getQ('chest') || IDENTITY.clone();
+        const chestOffset = new THREE.Vector3(...SK_OFFSET['chest']).applyQuaternion(chestQ);
+        pos['hip'] = new THREE.Vector3(...rootPos).sub(chestOffset);
+        rot['hip'] = chestQ.clone();
+
+        for (const name of SK_ORDER) {
+          if (name === 'hip') continue;
+
+          const parentName = SK_PARENT[name];
+          const parentRot  = rot[parentName];
+          const thisQ      = getQ(SK_SENSOR[name]);
+
+          // World rotation at this joint: sensor if available, else parent (stiff)
+          rot[name] = thisQ ? thisQ.clone() : parentRot.clone();
+
+          // Position: parent + parentRot.apply(offset)
+          // We use PARENT rotation to rotate the offset because the offset is defined
+          // in the parent's local frame (T-pose body direction from parent to child).
+          // If this joint has its own sensor, that sensor drives its CHILDREN'S bones,
+          // not the bone connecting parent→this joint (which is driven by parent's sensor).
+          const v = new THREE.Vector3(...SK_OFFSET[name]).applyQuaternion(parentRot);
+          pos[name] = pos[parentName].clone().add(v);
+        }
+
+        return pos;
+      }
+
+      // ── Three.js skeleton objects ──────────────────────────────────────────
+      const JOINT_MAT_ACTIVE = new THREE.MeshBasicMaterial({ color: 0x5ec2f0 });
+      const JOINT_MAT_STIFF  = new THREE.MeshBasicMaterial({ color: 0x3a4d6b, transparent: true, opacity: 0.5 });
+      const BONE_MAT         = new THREE.LineBasicMaterial({ color: 0x7ab8d8, linewidth: 2 });
+
+      const jointSphereGeo = new THREE.SphereGeometry(0.025, 10, 10);
+
+      // Create one sphere per joint and one Line per bone
+      const skelJoints = {};
+      for (const name of SK_ORDER) {
+        const mesh = new THREE.Mesh(jointSphereGeo, JOINT_MAT_STIFF.clone());
+        mesh.visible = false;
+        scene.add(mesh);
+        skelJoints[name] = mesh;
+      }
+
+      const skelLines = {};
+      for (const [a, b] of SK_BONES) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3));
+        const line = new THREE.Line(geo, BONE_MAT);
+        line.visible = false;
+        scene.add(line);
+        skelLines[`${a}-${b}`] = line;
+      }
+
+      function updateSkeletonVisuals(jointPositions, activeSet) {
+        for (const name of SK_ORDER) {
+          const mesh = skelJoints[name];
+          const p    = jointPositions[name];
+          if (!p) { mesh.visible = false; continue; }
+          mesh.visible = true;
+          mesh.position.copy(p);
+          mesh.material.color.set(activeSet.has(SK_SENSOR[name] || '') ? 0x5ec2f0 : 0x3a4d6b);
+          mesh.material.opacity = activeSet.has(SK_SENSOR[name] || '') ? 1.0 : 0.45;
+          mesh.material.transparent = !activeSet.has(SK_SENSOR[name] || '');
+        }
+
+        for (const [a, b] of SK_BONES) {
+          const line = skelLines[`${a}-${b}`];
+          const pa = jointPositions[a], pb = jointPositions[b];
+          if (!pa || !pb) { line.visible = false; continue; }
+          line.visible = true;
+          const arr = line.geometry.attributes.position.array;
+          arr[0] = pa.x; arr[1] = pa.y; arr[2] = pa.z;
+          arr[3] = pb.x; arr[4] = pb.y; arr[5] = pb.z;
+          line.geometry.attributes.position.needsUpdate = true;
+          line.geometry.computeBoundingSphere();
+        }
+      }
+
+      function hideSkeleton() {
+        for (const m of Object.values(skelJoints)) m.visible = false;
+        for (const l of Object.values(skelLines))  l.visible = false;
+      }
+
+      // ── Camera marker ──────────────────────────────────────────────────────
+      const camMarker = new THREE.Mesh(
+        new THREE.SphereGeometry(0.02, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0xff4b5c })
+      );
+      scene.add(camMarker);
+
       // ── State machine ──────────────────────────────────────────────────────
-      // "live"      — streaming, ring buffer updating, no recording
-      // "recording" — streaming + accumulating into recBuffer
-      // "frozen"    — websocket paused, showing static recorded cloud
-      let mode = "live";
+      let mode = "live";   // "live" | "recording" | "frozen"
+      let rx = 0, skRx = 0, errors = 0, lastPts = 0, lastTs = 0, connected = false, skelConnected = false;
 
       function enterLive() {
         mode = "live";
         liveCloud.visible = true;
         if (frozenCloud) frozenCloud.visible = false;
+        timeline.classList.remove("visible");
         hud.style.borderColor = connected
           ? "rgba(86, 214, 132, 0.65)"
           : "rgba(214, 120, 120, 0.65)";
@@ -149,8 +340,9 @@
       }
 
       function startRecording() {
-        if (mode === "frozen") return;   // must go live first
+        if (mode === "frozen") return;
         recCount = 0;
+        recSkelFrames = [];
         mode = "recording";
         hud.style.borderColor = "rgba(230, 80, 80, 0.85)";
         updateHud();
@@ -159,78 +351,81 @@
       function stopRecording() {
         if (mode !== "recording") return;
         mode = "frozen";
-
-        // Build / replace the frozen geometry from the recorded data
-        if (frozenCloud) {
-          scene.remove(frozenCloud);
-          frozenCloud.geometry.dispose();
-        }
-
-        const frozenGeo = new THREE.BufferGeometry();
-        // Slice to actual used length (avoids rendering zero-initialized tail)
-        const pos = new THREE.BufferAttribute(recPos.slice(0, recCount * 3), 3);
-        const col = new THREE.BufferAttribute(recCol.slice(0, recCount * 3), 3);
-        frozenGeo.setAttribute("position", pos);
-        frozenGeo.setAttribute("color",    col);
-        frozenGeo.setDrawRange(0, recCount);
-
-        frozenCloud = new THREE.Points(frozenGeo, makeSplatMaterial());
-        scene.add(frozenCloud);
-
+        _buildFrozenCloud();
+        _buildTimeline();
+        timeline.classList.add("visible");
         liveCloud.visible = false;
         hud.style.borderColor = "rgba(120, 154, 214, 0.65)";
         updateHud();
       }
 
-      // ── Camera marker ──────────────────────────────────────────────────────
-      const camMarker = new THREE.Mesh(
-        new THREE.SphereGeometry(0.025, 16, 16),
-        new THREE.MeshBasicMaterial({ color: 0xff4b5c })
-      );
-      scene.add(camMarker);
+      function _buildFrozenCloud() {
+        if (frozenCloud) { scene.remove(frozenCloud); frozenCloud.geometry.dispose(); }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(recPos.slice(0, recCount * 3), 3));
+        geo.setAttribute("color",    new THREE.BufferAttribute(recCol.slice(0, recCount * 3), 3));
+        geo.setDrawRange(0, recCount);
+        frozenCloud = new THREE.Points(geo, makeSplatMaterial());
+        scene.add(frozenCloud);
+      }
 
-      let rx = 0, errors = 0, lastPts = 0, lastTs = 0, connected = false;
+      // ── Timeline / scrubber ────────────────────────────────────────────────
+      let _tlFrameIdx = 0;
 
+      function _buildTimeline() {
+        if (recSkelFrames.length === 0) {
+          timeline.classList.remove("visible");
+          return;
+        }
+        const dur = recSkelFrames[recSkelFrames.length - 1].ts - recSkelFrames[0].ts;
+        tlSlider.max   = recSkelFrames.length - 1;
+        tlSlider.value = recSkelFrames.length - 1;
+        tlTotal.textContent = `${dur.toFixed(1)} s`;
+        _showSkelFrame(recSkelFrames.length - 1);
+      }
+
+      function _showSkelFrame(idx) {
+        _tlFrameIdx = Math.max(0, Math.min(idx, recSkelFrames.length - 1));
+        tlSlider.value = _tlFrameIdx;
+
+        const frame = recSkelFrames[_tlFrameIdx];
+        if (!frame) { hideSkeleton(); return; }
+
+        const elapsed = frame.ts - recSkelFrames[0].ts;
+        tlLabel.textContent = `${elapsed.toFixed(2)} s`;
+
+        const pos = computeFK(frame.root, frame.quats);
+        updateSkeletonVisuals(pos, new Set(frame.active));
+      }
+
+      tlSlider.addEventListener("input", () => _showSkelFrame(parseInt(tlSlider.value)));
+
+      // ── State ──────────────────────────────────────────────────────────────
       function updateHud() {
         const age = lastTs ? Math.round(performance.now() - lastTs) : -1;
         const modeStr = mode === "recording"
-          ? `● REC  ${recCount.toLocaleString()} / ${MAX_REC.toLocaleString()} pts`
+          ? `● REC  ${recCount.toLocaleString()} pts  ${recSkelFrames.length} skel frames`
           : mode === "frozen"
-            ? `❚❚ FROZEN  ${recCount.toLocaleString()} pts`
+            ? `❚❚ FROZEN  ${recCount.toLocaleString()} pts  ${recSkelFrames.length} skel frames`
             : `LIVE  ${liveFilled.toLocaleString()} / ${MAX_LIVE.toLocaleString()} pts`;
         hud.textContent = [
-          `ws: ${connected ? "connected" : "disconnected"}   ${modeStr}`,
-          `rx: ${rx}  age_ms: ${age >= 0 ? age : "-"}  last frame: ${lastPts} pts`,
+          `pc: ${connected ? "✓" : "✗"}:8765  skel: ${skelConnected ? "✓" : "✗"}:8767   ${modeStr}`,
+          `rx: ${rx}  skel_rx: ${skRx}  age_ms: ${age >= 0 ? age : "-"}`,
           `errors: ${errors}`,
         ].join("\n");
       }
 
-      // ── Binary frame constants ─────────────────────────────────────────────
+      // ── ARKT binary frame handling ─────────────────────────────────────────
       const MAGIC  = 0x41524b54;
       const HEADER = 96;
       const PT_SZ  = 15;
-
-      // Latest camera pose — exposed as a JS event so the skeleton layer
-      // (or any other script on the page) can subscribe without touching this file.
-      //
-      //   window.addEventListener('arcamera', e => {
-      //     const { ts, position, quaternion, matrix } = e.detail;
-      //     // position:   { x, y, z }            — world-space metres
-      //     // quaternion: { x, y, z, w }          — ARKit world-space orientation
-      //     // matrix:     Float32Array[16]         — full 4×4 column-major transform
-      //     // ts:         number                   — ARKit frame timestamp (seconds)
-      //   });
-      //
-      const camEvent = new CustomEvent("arcamera", { detail: null });
 
       function handleBinaryFrame(buf) {
         if (buf.byteLength < HEADER) return;
         const view = new DataView(buf);
         if (view.getUint32(0, true) !== MAGIC) return;
 
-        const ts   = view.getFloat64(4,  true);                  // ARKit timestamp
-        const mat  = new Float32Array(buf, 12, 16);              // 4×4 column-major
-        const quat = new Float32Array(buf, 76, 4);               // XYZW
+        const mat   = new Float32Array(buf, 12, 16);
         const count = view.getUint32(92, true);
         if (buf.byteLength < HEADER + count * PT_SZ) return;
 
@@ -243,19 +438,16 @@
           const g = view.getUint8(base + 13) / 255;
           const b = view.getUint8(base + 14) / 255;
 
-          // Always update live ring buffer
           const slot = (liveWrite % MAX_LIVE) * 3;
           livePos[slot]     = x; livePos[slot + 1] = y; livePos[slot + 2] = z;
           liveCol[slot]     = r; liveCol[slot + 1] = g; liveCol[slot + 2] = b;
           liveWrite++;
 
-          // Also write to recording buffer if active
           if (mode === "recording" && recCount < MAX_REC) {
             const rs = recCount * 3;
             recPos[rs] = x; recPos[rs + 1] = y; recPos[rs + 2] = z;
             recCol[rs] = r; recCol[rs + 1] = g; recCol[rs + 2] = b;
             recCount++;
-            // Auto-stop if buffer full
             if (recCount >= MAX_REC) stopRecording();
           }
         }
@@ -268,98 +460,143 @@
           liveGeo.computeBoundingSphere();
         }
 
-        lastPts = count;
-        rx++;
-        lastTs = performance.now();
+        lastPts = count; rx++; lastTs = performance.now();
         camMarker.position.set(mat[12], mat[13], mat[14]);
+        updateHud();
+      }
 
-        // Dispatch arcamera event — skeleton integration subscribes to this
-        camEvent.detail = {
-          ts,
-          position:   { x: mat[12], y: mat[13], z: mat[14] },
-          quaternion: { x: quat[0], y: quat[1], z: quat[2], w: quat[3] },
-          matrix:     mat,
-        };
-        window.dispatchEvent(camEvent);
+      // ── Skeleton frame handling ────────────────────────────────────────────
+      function handleSkeletonFrame(data) {
+        // data = {ts, root, quats, active}
+        skRx++;
+        if (mode === "frozen") return;   // scrubbing replays recorded frames
+
+        // Run FK and update live skeleton
+        const pos = computeFK(data.root, data.quats);
+        updateSkeletonVisuals(pos, new Set(data.active));
+
+        // Record skeleton timestep if recording
+        if (mode === "recording") {
+          recSkelFrames.push({
+            ts:     data.ts || performance.now() / 1000,
+            root:   data.root,
+            quats:  data.quats,
+            active: data.active,
+          });
+        }
 
         updateHud();
       }
 
-      // ── Save recording as .pcrec ───────────────────────────────────────────
-      // Format: magic(8) + u32 count + f32[count×3] pos + u8[count×3] col
-      // ~6 MB for 400k points — compact and reloadable.
-      function saveRecording() {
-        if (recCount === 0) { alert("Nothing recorded yet."); return; }
-        const n      = recCount;
-        const magic  = new TextEncoder().encode("PCREC\x00\x00\x00");  // 8 bytes
-        const header = new Uint32Array([n]);
-        const posOut = recPos.slice(0, n * 3);           // f32 xyz
-        const colU8  = new Uint8Array(n * 3);            // pack to u8 for ~3× size saving
-        for (let i = 0; i < n * 3; i++) colU8[i] = Math.round(recCol[i] * 255);
+      // ── Save / load (.ironform format) ────────────────────────────────────
+      // Binary layout:
+      //   magic "IRONFRM\0" (8 bytes)
+      //   u32 pointCount
+      //   f32[ptCount×3] positions
+      //   u8[ptCount×3]  colors
+      //   u32 skelFrameCount
+      //   u32 skelJsonLength
+      //   utf-8 JSON string of length skelJsonLength  ← skeleton frames array
+      //
+      // Skeleton JSON is compact but flexible — handles variable sensor sets
+      // and can be extended without breaking the format.
 
-        const blob = new Blob([magic, header, posOut, colU8]);
+      function saveSession() {
+        if (recCount === 0 && recSkelFrames.length === 0) {
+          alert("Nothing recorded yet."); return;
+        }
+        const magic     = new TextEncoder().encode("IRONFRM\0");  // 8 bytes
+        const ptHeader  = new Uint32Array([recCount]);
+        const posOut    = recPos.slice(0, recCount * 3);
+        const colU8     = new Uint8Array(recCount * 3);
+        for (let i = 0; i < recCount * 3; i++) colU8[i] = Math.round(recCol[i] * 255);
+
+        const skelJson    = JSON.stringify(recSkelFrames);
+        const skelEncoded = new TextEncoder().encode(skelJson);
+        const skelHeader  = new Uint32Array([recSkelFrames.length, skelEncoded.byteLength]);
+
+        const blob = new Blob([magic, ptHeader, posOut, colU8, skelHeader, skelEncoded]);
         const url  = URL.createObjectURL(blob);
         const a    = document.createElement("a");
         a.href     = url;
-        a.download = `scan_${new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")}.pcrec`;
+        a.download = `session_${new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")}.ironform`;
         a.click();
         URL.revokeObjectURL(url);
       }
 
-      // ── Load a .pcrec file ─────────────────────────────────────────────────
-      function loadPcrec(buf) {
-        const magic = new TextDecoder().decode(new Uint8Array(buf, 0, 5));
-        if (magic !== "PCREC") { console.error("Not a .pcrec file"); return; }
-        const n      = new Uint32Array(buf, 8, 1)[0];
-        const posIn  = new Float32Array(buf, 12, n * 3);
-        const colU8  = new Uint8Array(buf, 12 + n * 12, n * 3);
-        const colIn  = new Float32Array(n * 3);
-        for (let i = 0; i < n * 3; i++) colIn[i] = colU8[i] / 255;
+      function loadSession(buf) {
+        const magic = new TextDecoder().decode(new Uint8Array(buf, 0, 7));
+        if (magic !== "IRONFRM") { console.error("Not a .ironform file"); return; }
 
-        // Copy into recording buffer and freeze
-        recPos.set(posIn);
-        recCol.set(colIn);
-        recCount = n;
-        mode = "recording";   // stopRecording() expects this
+        let off = 8;
+        const ptCount = new Uint32Array(buf, off, 1)[0]; off += 4;
+        const posIn   = new Float32Array(buf, off, ptCount * 3); off += ptCount * 12;
+        const colU8   = new Uint8Array(buf, off, ptCount * 3);   off += ptCount * 3;
+        const colIn   = new Float32Array(ptCount * 3);
+        for (let i = 0; i < ptCount * 3; i++) colIn[i] = colU8[i] / 255;
+
+        const skelHeader = new Uint32Array(buf, off, 2); off += 8;
+        const skelFrameCount = skelHeader[0];
+        const skelJsonLen    = skelHeader[1];
+        const skelJson = new TextDecoder().decode(new Uint8Array(buf, off, skelJsonLen));
+        const skelFrames = JSON.parse(skelJson);
+
+        recPos.set(posIn); recCol.set(colIn); recCount = ptCount;
+        recSkelFrames = skelFrames;
+        mode = "recording";   // stopRecording() checks this
         stopRecording();
-        console.log(`Loaded ${n.toLocaleString()} pts from file`);
+        console.log(`Loaded ${ptCount.toLocaleString()} pts + ${skelFrameCount} skeleton frames`);
       }
 
-      // ── Drag-drop to load saved scans ──────────────────────────────────────
+      // ── Drag-drop ──────────────────────────────────────────────────────────
       document.addEventListener("dragover", e => e.preventDefault());
       document.addEventListener("drop", e => {
         e.preventDefault();
         const file = e.dataTransfer.files[0];
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = ev => loadPcrec(ev.target.result);
+        reader.onload = ev => loadSession(ev.target.result);
         reader.readAsArrayBuffer(file);
       });
 
-      // ── WebSocket ──────────────────────────────────────────────────────────
+      // ── WebSocket: point cloud from bridge ────────────────────────────────
       let ws = null;
 
-      function connect() {
+      function connectPC() {
         ws = new WebSocket("ws://127.0.0.1:8765");
         ws.binaryType = "arraybuffer";
         ws.addEventListener("open", () => {
           connected = true;
-          if (mode !== "frozen")
+          if (mode !== "recording" && mode !== "frozen")
             hud.style.borderColor = "rgba(86, 214, 132, 0.65)";
           updateHud();
         });
         ws.addEventListener("close", () => {
           connected = false;
-          if (mode !== "recording" && mode !== "frozen")
-            hud.style.borderColor = "rgba(214, 120, 120, 0.65)";
           updateHud();
-          if (mode !== "frozen") setTimeout(connect, 800);
+          if (mode !== "frozen") setTimeout(connectPC, 800);
         });
         ws.addEventListener("message", (e) => {
-          if (mode === "frozen") return;   // ignore incoming when reviewing
-          try {
-            if (e.data instanceof ArrayBuffer) handleBinaryFrame(e.data);
-          } catch (err) { errors++; updateHud(); }
+          if (mode === "frozen") return;
+          try { if (e.data instanceof ArrayBuffer) handleBinaryFrame(e.data); }
+          catch (err) { errors++; updateHud(); }
+        });
+      }
+
+      // ── WebSocket: skeleton from skeleton_server ───────────────────────────
+      let skWs = null;
+
+      function connectSkel() {
+        skWs = new WebSocket("ws://127.0.0.1:8767");
+        skWs.addEventListener("open", () => { skelConnected = true; updateHud(); });
+        skWs.addEventListener("close", () => {
+          skelConnected = false; updateHud();
+          if (mode !== "frozen") setTimeout(connectSkel, 1000);
+        });
+        skWs.addEventListener("message", (e) => {
+          if (mode === "frozen") return;
+          try { handleSkeletonFrame(JSON.parse(e.data)); }
+          catch (err) { errors++; updateHud(); }
         });
       }
 
@@ -372,17 +609,24 @@
             break;
           case "L":
             enterLive();
-            if (!ws || ws.readyState > 1) connect();
+            hideSkeleton();
+            if (!ws   || ws.readyState   > 1) connectPC();
+            if (!skWs || skWs.readyState > 1) connectSkel();
             break;
           case "S":
-            saveRecording();
-            break;
+            saveSession(); break;
           case "C":
             if (mode !== "frozen") {
               liveWrite = 0; liveFilled = 0;
               liveGeo.setDrawRange(0, 0);
               updateHud();
             }
+            break;
+          case "ARROWLEFT":
+            if (mode === "frozen") _showSkelFrame(_tlFrameIdx - 1);
+            break;
+          case "ARROWRIGHT":
+            if (mode === "frozen") _showSkelFrame(_tlFrameIdx + 1);
             break;
         }
       });
@@ -401,8 +645,9 @@
       });
 
       updateHud();
-      hud.textContent = "booted — connecting to bridge on :8765…";
-      connect();
+      hud.textContent = "booted — connecting…";
+      connectPC();
+      connectSkel();
       animate();
     </script>
   </body>
