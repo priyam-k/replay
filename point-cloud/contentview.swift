@@ -130,17 +130,33 @@ final class ARCoordinator: NSObject, ARSessionDelegate {
         pixelBuffer: CVPixelBuffer,
         camera: ARCamera
     ) -> (UInt8, UInt8, UInt8) {
-        let imageRes = camera.imageResolution
-        let projected = camera.projectPoint(
-            worldPt,
-            orientation: .landscapeRight,
-            viewportSize: imageRes
-        )
-        let px = Int(projected.x)
-        let py = Int(projected.y)
+        // World → camera space (ARKit: camera looks down -Z, so points in
+        // front of the camera have camPt.z < 0).
+        let worldToCam = simd_inverse(camera.transform)
+        let pt4 = simd_float4(worldPt.x, worldPt.y, worldPt.z, 1)
+        let camPt = worldToCam * pt4
 
-        guard px >= 0, px < Int(imageRes.width),
-              py >= 0, py < Int(imageRes.height) else {
+        guard camPt.z < 0 else { return (255, 255, 255) }   // behind camera
+        let depth = -camPt.z
+
+        // Pinhole projection using intrinsics (in native sensor pixels).
+        // ARKit camera Y points up while image Y points down → flip Y.
+        let K  = camera.intrinsics
+        let fx = K.columns.0.x
+        let fy = K.columns.1.y
+        let cx = K.columns.2.x
+        let cy = K.columns.2.y
+
+        let u =  fx * camPt.x / depth + cx
+        let v = -fy * camPt.y / depth + cy
+
+        let imageRes = camera.imageResolution
+        let width  = Int(imageRes.width)
+        let height = Int(imageRes.height)
+        let px = Int(u)
+        let py = Int(v)
+
+        guard px >= 0, px < width, py >= 0, py < height else {
             return (255, 255, 255)  // out of frame → white
         }
 
