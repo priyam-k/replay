@@ -15,6 +15,7 @@ export default {
           accent: '#ff3b3b',
           good: '#22d39a',
           warn: '#ffb020',
+          bad: '#ff3b3b',
           text: '#e6e8ef',
           muted: '#6b7084',
         },

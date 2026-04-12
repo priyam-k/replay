@@ -1,182 +1,204 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Skeleton3D, type RenderMode } from './components/Skeleton3D';
-import { FormDashboard } from './components/FormDashboard';
-import { useSkeletonFeed } from './hooks/useSkeletonFeed';
-import { useRecording } from './hooks/useRecording';
-import { useReplay } from './hooks/useReplay';
-import { resolveSkeleton } from './defaultPose';
-import type { Recording, SkeletonFrame } from './types';
-
-// ── Utilities ──────────────────────────────────────────────────────────────────
+import { useSkeletonFeed, type AxisLabel, type AxisRemaps } from './hooks/useSkeletonFeed';
 
 function fmtTime(ms: number) {
   const s = Math.floor(ms / 1000);
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-function fmtSec(s: number) {
-  const m = Math.floor(s / 60);
-  const sec = Math.floor(s % 60);
-  return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-}
-
-function deg(rad: number) {
-  return Math.round((rad * 180) / Math.PI);
-}
-
-function jointAngles(frame: SkeletonFrame | null) {
-  if (!frame) return { hip: 0, knee: 0, trunk: 0 };
-  const j = resolveSkeleton(frame.joints);
-  const trunkVec = [j.chest[1] - j.hip[1], j.chest[2] - j.hip[2]];
-  const thighVec = [j.leftKnee[1] - j.leftHip[1], j.leftKnee[2] - j.leftHip[2]];
-  const shinVec  = [j.leftAnkle[1] - j.leftKnee[1], j.leftAnkle[2] - j.leftKnee[2]];
-  const trunkAngle = Math.atan2(-trunkVec[1], trunkVec[0]);
-  const thighAngle = Math.atan2(-thighVec[1], -thighVec[0]);
-  const shinAngle  = Math.atan2(-shinVec[1],  -shinVec[0]);
-  return {
-    trunk: deg(trunkAngle),
-    hip:   deg(Math.PI - (trunkAngle + Math.PI / 2) - thighAngle),
-    knee:  deg(thighAngle - shinAngle),
-  };
-}
-
-// ── App ────────────────────────────────────────────────────────────────────────
-
-type AppMode = 'live' | 'replay';
-
 function App() {
-  const { frame: liveFrame, source } = useSkeletonFeed();
-  const { snapshot } = useRecording(liveFrame);
-
-  const [appMode, setAppMode]       = useState<AppMode>('live');
-  const [recording, setRecording]   = useState<Recording | null>(null);
-  const [renderMode, setRenderMode] = useState<RenderMode>('skeleton');
-
-  const replay = useReplay(recording);
-
+  const { frame, source, calibrate, axisRemaps, sendRemap, calibrationProgress, sendMode } = useSkeletonFeed();
+  const [showAxisConfig, setShowAxisConfig] = useState(false);
   const [startedAt] = useState(() => performance.now());
   const [now, setNow] = useState(() => performance.now());
+  const [mode, setMode] = useState<RenderMode>('skeleton');
+  const [showIMU, setShowIMU] = useState(false);
+  const [trackingMode, setTrackingMode] = useState<'arm' | 'leg'>('arm');
+
+  // Sync tracking mode from server frames
+  useEffect(() => {
+    if (frame?.tracking_mode) setTrackingMode(frame.tracking_mode);
+  }, [frame?.tracking_mode]);
+
+  const handleTrackingMode = useCallback((m: 'arm' | 'leg') => {
+    setTrackingMode(m);
+    sendMode(m);
+  }, [sendMode]);
+
   useEffect(() => {
     const id = setInterval(() => setNow(performance.now()), 500);
     return () => clearInterval(id);
   }, []);
 
-  const activeFrame = appMode === 'live' ? liveFrame : replay.frame;
-  const angles      = jointAngles(activeFrame);
-  const activeCount = activeFrame?.activeJoints.length ?? 0;
+  // Keyboard shortcut: R to recalibrate
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.key === 'r' || e.key === 'R') calibrate();
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [calibrate]);
 
-  const enterReplay = () => {
-    const rec = snapshot();
-    if (rec.length < 5) return; // need at least a tiny bit of footage
-    setRecording(rec);
-    setAppMode('replay');
-  };
-
-  const exitReplay = () => {
-    setAppMode('live');
-    setRecording(null);
-  };
+  const activeCount = frame?.activeJoints?.length ?? 0;
 
   return (
     <div className="flex h-screen w-screen flex-col bg-iron-bg p-5 text-iron-text">
-
-      {/* ── Top bar ── */}
+      {/* Top bar */}
       <header className="mb-4 flex items-center justify-between border border-iron-border bg-iron-panel px-5 py-3">
         <div className="flex items-baseline gap-3">
           <h1 className="text-2xl font-bold tracking-tight">
             IRON<span className="text-iron-accent">FORM</span>
           </h1>
           <span className="text-[11px] tracking-[0.3em] text-iron-muted">FORMFIGHT</span>
-          {appMode === 'replay' && (
-            <span className="ml-1 rounded-sm bg-iron-accent/20 px-2 py-0.5 text-[10px] font-bold tracking-[0.2em] text-iron-accent">
-              REPLAY
-            </span>
-          )}
         </div>
-
         <div className="flex items-center gap-3">
-          <ModeToggle mode={renderMode} onChange={setRenderMode} />
-
-          {/* Replay / Live toggle */}
-          {appMode === 'live' ? (
-            <button
-              onClick={enterReplay}
-              className="flex items-center gap-2 border border-iron-border bg-iron-panel px-3 py-1 text-[11px] font-semibold tracking-[0.25em] text-iron-muted transition-colors hover:border-iron-accent/50 hover:text-iron-accent"
-            >
-              ⏮ REPLAY
-            </button>
-          ) : (
-            <button
-              onClick={exitReplay}
-              className="flex items-center gap-2 border border-iron-good/50 bg-iron-good/10 px-3 py-1 text-[11px] font-semibold tracking-[0.25em] text-iron-good transition-colors hover:bg-iron-good/20"
-            >
-              ● LIVE
-            </button>
-          )}
-
-          {appMode === 'live' && (
-            <div
-              className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.25em] ${
-                source === 'ws'
-                  ? 'border-iron-good/50 bg-iron-good/10 text-iron-good'
-                  : 'border-iron-warn/50 bg-iron-warn/10 text-iron-warn'
+          <ModeToggle mode={mode} onChange={setMode} />
+          <TrackingModeToggle mode={trackingMode} onChange={handleTrackingMode} />
+          <button
+            onClick={() => setShowIMU((v) => !v)}
+            className={`border px-3 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${showIMU
+                ? 'border-iron-good bg-iron-good/20 text-iron-good'
+                : 'border-iron-border bg-iron-bg text-iron-muted hover:text-iron-text'
               }`}
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-current" />
-              {source === 'ws' ? 'CONNECTED' : 'MOCK FEED'}
-            </div>
-          )}
-
-          <div className="font-mono text-sm text-iron-muted">
-            SESSION {fmtTime(now - startedAt)}
+          >
+            IMU
+          </button>
+          <div
+            className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.25em] ${source === 'ws'
+                ? 'border-iron-good/50 bg-iron-good/10 text-iron-good'
+                : 'border-iron-warn/50 bg-iron-warn/10 text-iron-warn'
+              }`}
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-current" />
+            {source === 'ws' ? 'CONNECTED' : 'MOCK FEED'}
           </div>
+          <div className="font-mono text-sm text-iron-muted">SESSION {fmtTime(now - startedAt)}</div>
         </div>
       </header>
 
-      {/* ── Main ── */}
-      <main className="grid min-h-0 flex-1 grid-cols-[2fr_1fr] gap-4">
+      {/* IMU Status Bar */}
+      <div className="mb-4 flex items-center gap-4 border border-iron-border bg-iron-panel px-5 py-2">
+        <span className="text-[11px] font-semibold tracking-[0.25em] text-iron-muted">IMU STATUS</span>
+        {(['IMU_1', 'IMU_2', 'IMU_3'] as const).map((name) => {
+          const connected = frame?.imu_status?.[name] ?? false;
+          const label = frame?.imu_labels?.[name] ?? name;
+          return (
+            <div
+              key={name}
+              className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.15em] ${connected
+                  ? 'border-iron-good/50 bg-iron-good/10 text-iron-good'
+                  : 'border-iron-bad/50 bg-iron-bad/10 text-iron-bad'
+                }`}
+            >
+              <span className={`h-2 w-2 rounded-full ${connected ? 'bg-iron-good animate-pulse' : 'bg-iron-bad'}`} />
+              {name} — {label} {connected ? 'ON' : 'OFF'}
+            </div>
+          );
+        })}
+        <div className="ml-auto flex items-center gap-3">
+          {/* Calibration status with progress bar */}
+          <div className="relative flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.15em] overflow-hidden"
+            style={{
+              borderColor: frame?.calibrated
+                ? 'rgba(34,211,154,0.5)'
+                : 'rgba(251,191,36,0.5)',
+              backgroundColor: frame?.calibrated
+                ? 'rgba(34,211,154,0.1)'
+                : 'rgba(251,191,36,0.1)',
+              color: frame?.calibrated ? '#22d39a' : '#fbbf24',
+            }}
+          >
+            {calibrationProgress > 0 && calibrationProgress < 1 && (
+              <div
+                className="absolute left-0 top-0 h-full bg-iron-warn/20 transition-all duration-200"
+                style={{ width: `${calibrationProgress * 100}%` }}
+              />
+            )}
+            <span className={`relative z-10 h-2 w-2 rounded-full ${
+              frame?.calibrated ? 'bg-iron-good' : 'bg-iron-warn animate-pulse'
+            }`} />
+            <span className="relative z-10">
+              {calibrationProgress > 0 && calibrationProgress < 1
+                ? `CALIBRATING ${Math.round(calibrationProgress * 100)}%`
+                : frame?.calibrated ? 'CALIBRATED' : 'NOT CALIBRATED'}
+            </span>
+          </div>
+          <button
+            onClick={calibrate}
+            disabled={calibrationProgress > 0 && calibrationProgress < 1}
+            className="border border-iron-accent bg-iron-accent/10 px-4 py-1 text-[11px] font-semibold tracking-[0.25em] text-iron-accent transition-colors hover:bg-iron-accent/20 active:bg-iron-accent/30 disabled:opacity-40 disabled:cursor-not-allowed"
+            title="Press R to recalibrate"
+          >
+            {calibrationProgress > 0 && calibrationProgress < 1 ? 'HOLD T-POSE...' : 'CALIBRATE'}
+          </button>
+          <button
+            onClick={() => setShowAxisConfig((v) => !v)}
+            className={`border px-4 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${showAxisConfig
+                ? 'border-iron-accent bg-iron-accent/20 text-iron-accent'
+                : 'border-iron-border bg-iron-bg text-iron-muted hover:text-iron-text'
+              }`}
+          >
+            AXIS CONFIG
+          </button>
+        </div>
+      </div>
 
-        {/* Skeleton panel */}
-        <section className="relative flex flex-col border border-iron-border bg-iron-panel">
+      {/* Axis Remap Panel */}
+      {showAxisConfig && (
+        <AxisConfigPanel remaps={axisRemaps} onRemap={sendRemap} />
+      )}
+
+      {/* Euler Angles Readout */}
+      {frame?.euler_angles && (
+        <div className="mb-4 flex items-center gap-4 border border-iron-border bg-iron-panel px-5 py-2">
+          <span className="text-[11px] font-semibold tracking-[0.25em] text-iron-muted">EULER °</span>
+          {(['IMU_1', 'IMU_2', 'IMU_3'] as const).map((name) => {
+            const euler = frame.euler_angles?.[name];
+            const label = frame.imu_labels?.[name] ?? name;
+            return (
+              <div
+                key={name}
+                className="flex items-center gap-3 border border-iron-border bg-iron-bg px-3 py-1"
+              >
+                <span className="text-[10px] font-semibold tracking-[0.1em] text-iron-muted w-16">{label}</span>
+                <span className="font-mono text-[11px] text-iron-text tabular-nums">
+                  R<span className="text-iron-accent">{euler?.roll?.toFixed(1).padStart(7) ?? '---'}</span>
+                </span>
+                <span className="font-mono text-[11px] text-iron-text tabular-nums">
+                  P<span className="text-iron-accent">{euler?.pitch?.toFixed(1).padStart(7) ?? '---'}</span>
+                </span>
+                <span className="font-mono text-[11px] text-iron-text tabular-nums">
+                  Y<span className="text-iron-accent">{euler?.yaw?.toFixed(1).padStart(7) ?? '---'}</span>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Main — full-width 3D viewer */}
+      <main className="min-h-0 flex-1">
+        <section className="relative h-full border border-iron-border bg-iron-panel">
           <div className="pointer-events-none absolute left-4 top-3 z-10 flex items-center gap-3 text-[11px] tracking-[0.3em] text-iron-muted">
             <span>SKELETON</span>
             <span className="text-iron-good/80">● {activeCount} TRACKED</span>
           </div>
-
-          <Skeleton3D frame={activeFrame} mode={renderMode} />
-
-          {/* Angle readouts */}
-          <div className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-4 font-mono text-[12px]">
-            <AngleReadout label="HIP"   value={angles.hip} />
-            <AngleReadout label="KNEE"  value={angles.knee} />
-            <AngleReadout label="TRUNK" value={angles.trunk} />
-          </div>
-
-          {/* Replay controls overlay */}
-          {appMode === 'replay' && recording && (
-            <ReplayControls replay={replay} />
-          )}
-        </section>
-
-        {/* Dashboard */}
-        <section className="min-h-0">
-          <FormDashboard frame={activeFrame} />
+          <Skeleton3D frame={frame} mode={mode} showIMU={showIMU} />
         </section>
       </main>
     </div>
   );
 }
 
-// ── Sub-components ─────────────────────────────────────────────────────────────
-
 function ModeToggle({ mode, onChange }: { mode: RenderMode; onChange: (m: RenderMode) => void }) {
   const btn = (m: RenderMode, label: string) => (
     <button
       key={m}
       onClick={() => onChange(m)}
-      className={`px-3 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${
-        mode === m ? 'bg-iron-accent text-white' : 'text-iron-muted hover:text-iron-text'
-      }`}
+      className={`px-3 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${mode === m ? 'bg-iron-accent text-white' : 'text-iron-muted hover:text-iron-text'
+        }`}
     >
       {label}
     </button>
@@ -184,74 +206,81 @@ function ModeToggle({ mode, onChange }: { mode: RenderMode; onChange: (m: Render
   return (
     <div className="flex border border-iron-border bg-iron-bg">
       {btn('skeleton', 'SKELETON')}
-      {btn('figure',   'FIGURE')}
+      {btn('figure', 'FIGURE')}
     </div>
   );
 }
 
-function AngleReadout({ label, value }: { label: string; value: number }) {
+function TrackingModeToggle({ mode, onChange }: { mode: 'arm' | 'leg'; onChange: (m: 'arm' | 'leg') => void }) {
+  const btn = (m: 'arm' | 'leg', label: string) => (
+    <button
+      key={m}
+      onClick={() => onChange(m)}
+      className={`px-3 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${mode === m ? 'bg-iron-good text-white' : 'text-iron-muted hover:text-iron-text'
+        }`}
+    >
+      {label}
+    </button>
+  );
   return (
-    <div className="border border-iron-border bg-iron-bg/80 px-3 py-2 backdrop-blur">
-      <div className="text-[9px] tracking-[0.25em] text-iron-muted">{label}</div>
-      <div className="tabular-nums text-iron-text">{value}°</div>
+    <div className="flex border border-iron-border bg-iron-bg">
+      {btn('arm', 'ARM')}
+      {btn('leg', 'LEG')}
     </div>
   );
 }
 
-function ReplayControls({ replay }: { replay: ReturnType<typeof useReplay> }) {
-  const { playhead, duration, playing, play, pause, seek } = replay;
-  const barRef = useRef<HTMLDivElement>(null);
+const AXIS_OPTIONS: AxisLabel[] = ['+X', '-X', '+Y', '-Y', '+Z', '-Z', '0'];
+const IMU_LABELS: Record<string, string> = {
+  IMU_1: 'CHEST',
+  IMU_2: 'UPPER ARM',
+  IMU_3: 'FOREARM',
+};
+const LOGICAL_AXES = ['ROLL (X)', 'PITCH (Y)', 'YAW (Z)'];
 
-  const seekFromEvent = (e: React.MouseEvent) => {
-    const bar = barRef.current;
-    if (!bar || duration === 0) return;
-    const rect = bar.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    seek(frac * duration);
-  };
-
-  const progress = duration > 0 ? playhead / duration : 0;
-
+function AxisConfigPanel({
+  remaps,
+  onRemap,
+}: {
+  remaps: AxisRemaps;
+  onRemap: (imuName: string, axes: [AxisLabel, AxisLabel, AxisLabel]) => void;
+}) {
   return (
-    <div className="absolute bottom-0 left-0 right-0 z-20 border-t border-iron-border bg-iron-bg/95 px-4 py-3 backdrop-blur">
-      {/* Timeline scrubber */}
-      <div
-        ref={barRef}
-        className="relative mb-3 h-1.5 w-full cursor-pointer bg-iron-border"
-        onClick={seekFromEvent}
-        onMouseMove={(e) => e.buttons === 1 && seekFromEvent(e)}
-      >
-        {/* Filled portion */}
-        <div
-          className="absolute inset-y-0 left-0 bg-iron-accent transition-none"
-          style={{ width: `${progress * 100}%` }}
-        />
-        {/* Scrubber thumb */}
-        <div
-          className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-iron-accent bg-iron-bg"
-          style={{ left: `${progress * 100}%` }}
-        />
+    <div className="mb-4 border border-iron-border bg-iron-panel px-5 py-3">
+      <div className="mb-3 text-[11px] font-semibold tracking-[0.25em] text-iron-muted">
+        AXIS MAPPING — PHYSICAL → LOGICAL
       </div>
-
-      {/* Controls row */}
-      <div className="flex items-center gap-4">
-        {/* Play / Pause */}
-        <button
-          onClick={playing ? pause : play}
-          className="flex h-7 w-7 items-center justify-center border border-iron-border bg-iron-panel text-iron-text transition-colors hover:border-iron-accent/60 hover:text-iron-accent"
-        >
-          {playing ? '⏸' : '▶'}
-        </button>
-
-        {/* Time */}
-        <span className="font-mono text-[11px] text-iron-muted tabular-nums">
-          {fmtSec(playhead)} / {fmtSec(duration)}
-        </span>
-
-        {/* Playback speed label */}
-        <span className="ml-auto text-[10px] tracking-[0.2em] text-iron-muted">
-          1× SPEED
-        </span>
+      <div className="grid grid-cols-3 gap-4">
+        {(['IMU_1', 'IMU_2', 'IMU_3'] as const).map((imuName) => {
+          const current = remaps[imuName] ?? ['+X', '+Y', '+Z'];
+          return (
+            <div key={imuName} className="border border-iron-border bg-iron-bg p-3">
+              <div className="mb-2 text-[11px] font-semibold tracking-[0.15em] text-iron-text">
+                {imuName} — {IMU_LABELS[imuName]}
+              </div>
+              {LOGICAL_AXES.map((axisLabel, i) => (
+                <div key={axisLabel} className="mb-1.5 flex items-center gap-2">
+                  <span className="w-20 text-[10px] tracking-[0.1em] text-iron-muted">{axisLabel}</span>
+                  <select
+                    value={current[i]}
+                    onChange={(e) => {
+                      const next = [...current] as [AxisLabel, AxisLabel, AxisLabel];
+                      next[i] = e.target.value as AxisLabel;
+                      onRemap(imuName, next);
+                    }}
+                    className="border border-iron-border bg-iron-bg px-2 py-1 text-[11px] font-mono text-iron-text focus:border-iron-accent focus:outline-none"
+                  >
+                    {AXIS_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
