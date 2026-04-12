@@ -322,13 +322,14 @@
 
       // ── Post-process FK: apply leg IK + arm ragdoll ────────────────────────
       function postProcessFK(pos, activeSet, sensorQuats) {
-        // Knee hint: forward direction from chest quat (projected horizontal)
-        let kneeHint = new THREE.Vector3(0,0,1);
+        // Knee hint: forward direction from chest quat (projected horizontal).
+        // ARKit/Three.js body forward is -Z, so negate the local +Z axis.
+        let kneeHint = new THREE.Vector3(0,0,-1);
         const rawChest = sensorQuats && sensorQuats['chest'];
         if (rawChest) {
           const cq = QCOORD_GLOBAL.clone().multiply(
             new THREE.Quaternion(rawChest[0], rawChest[1], rawChest[2], rawChest[3]));
-          const fwd = new THREE.Vector3(0,0,1).applyQuaternion(cq);
+          const fwd = new THREE.Vector3(0,0,-1).applyQuaternion(cq);
           fwd.y = 0;
           if (fwd.lengthSq() > 1e-4) kneeHint = fwd.normalize();
         }
@@ -472,6 +473,13 @@
 
       function calibrateSkelHeight(rootY) {
         skelYOffset = PHONE_HEIGHT_M - rootY;
+        syncCloudOffset();
+      }
+
+      function syncCloudOffset() {
+        const y = skelYOffset ?? 0;
+        liveCloud.position.y = y;
+        if (frozenCloud) frozenCloud.position.y = y;
       }
 
       function applyYOffset(root) {
@@ -517,6 +525,7 @@
         geo.setAttribute("color",    new THREE.BufferAttribute(recCol.slice(0, recCount * 3), 3));
         geo.setDrawRange(0, recCount);
         frozenCloud = new THREE.Points(geo, makeSplatMaterial());
+        frozenCloud.position.y = skelYOffset ?? 0;
         scene.add(frozenCloud);
       }
 
@@ -777,7 +786,8 @@
             break;
           case "K":
             // Recalibrate floor: assume phone is currently at PHONE_HEIGHT_M above ground
-            skelYOffset = null;   // applyYOffset() will re-snap on next frame
+            skelYOffset = null;   // applyYOffset() will re-snap on next skeleton frame
+            syncCloudOffset();    // snap clouds back to Y=0 until new offset is known
             break;
           case "ARROWLEFT":
             if (mode === "frozen") _showSkelFrame(_tlFrameIdx - 1);
