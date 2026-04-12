@@ -161,14 +161,76 @@ function isBoneActive(a: JointName, b: JointName, activeSet: Set<JointName>) {
   return activeSet.has(a) && activeSet.has(b);
 }
 
+const IMU_COLORS: Record<string, string> = {
+  IMU_1: '#00d4ff',
+  IMU_2: '#ff9f1a',
+  IMU_3: '#c471f5',
+};
+
+function IMUSensor({
+  position,
+  quaternion,
+  color,
+}: {
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  color: string;
+}) {
+  const groupRef = useRef<THREE.Group>(null);
+
+  useFrame(() => {
+    if (!groupRef.current) return;
+    groupRef.current.position.copy(position);
+    groupRef.current.quaternion.copy(quaternion);
+  });
+
+  return (
+    <group ref={groupRef}>
+      <mesh>
+        <octahedronGeometry args={[0.03, 0]} />
+        <meshStandardMaterial
+          color={color}
+          emissive={color}
+          emissiveIntensity={0.8}
+        />
+      </mesh>
+      <axesHelper args={[0.12]} />
+    </group>
+  );
+}
+
 function SkeletonRig({
   frame,
   mode,
+  showIMU,
 }: {
   frame: SkeletonFrame;
   mode: RenderMode;
+  showIMU: boolean;
 }) {
   const { pos, activeSet } = useSmoothed(frame);
+
+  // Smoothed IMU positions and quaternions
+  const IMU_NAMES = ['IMU_1', 'IMU_2', 'IMU_3'] as const;
+  const imuSmooth = useMemo(() => {
+    const positions: Record<string, THREE.Vector3> = {};
+    const quaternions: Record<string, THREE.Quaternion> = {};
+    for (const name of IMU_NAMES) {
+      positions[name] = new THREE.Vector3();
+      quaternions[name] = new THREE.Quaternion();
+    }
+    return { positions, quaternions };
+  }, []);
+
+  useFrame(() => {
+    if (!frame.imu_positions || !frame.imu_quaternions) return;
+    for (const name of IMU_NAMES) {
+      const p = frame.imu_positions[name];
+      if (p) imuSmooth.positions[name].lerp(new THREE.Vector3(p[0], p[1], p[2]), ALPHA);
+      const q = frame.imu_quaternions[name]; // [w, x, y, z]
+      if (q) imuSmooth.quaternions[name].slerp(new THREE.Quaternion(q[1], q[2], q[3], q[0]), ALPHA);
+    }
+  });
 
   const good = '#22d39a';
   const figureColor = '#9aa0ae';
@@ -227,6 +289,17 @@ function SkeletonRig({
             active={activeSet.has(name)}
           />
         ))}
+
+      {/* IMU sensor overlays — octahedron + orientation axes */}
+      {showIMU &&
+        IMU_NAMES.map((name) => (
+          <IMUSensor
+            key={name}
+            position={imuSmooth.positions[name]}
+            quaternion={imuSmooth.quaternions[name]}
+            color={IMU_COLORS[name] ?? '#ffffff'}
+          />
+        ))}
     </>
   );
 }
@@ -234,9 +307,11 @@ function SkeletonRig({
 export function Skeleton3D({
   frame,
   mode,
+  showIMU,
 }: {
   frame: SkeletonFrame | null;
   mode: RenderMode;
+  showIMU: boolean;
 }) {
   return (
     <Canvas camera={{ position: [2.6, 1.4, 2.6], fov: 45 }} shadows>
@@ -251,7 +326,7 @@ export function Skeleton3D({
         fadeDistance={10}
         infiniteGrid
       />
-      {frame && <SkeletonRig frame={frame} mode={mode} />}
+      {frame && <SkeletonRig frame={frame} mode={mode} showIMU={showIMU} />}
       <OrbitControls target={[0, 0.9, 0]} enablePan={false} />
     </Canvas>
   );

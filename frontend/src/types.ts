@@ -37,4 +37,8 @@ export interface SkeletonFrame {
   tracking_mode?: 'arm' | 'leg';
   /** Per-IMU human-readable labels for the current mode. */
   imu_labels?: Record<string, string>;
+  /** Per-IMU raw quaternions [w, x, y, z] from the Madgwick filter. */
+  imu_quaternions?: Record<string, [number, number, number, number]>;
+  /** Per-IMU world-space positions (placed at the corresponding FK joint). */
+  imu_positions?: Record<string, Vec3>;
 }

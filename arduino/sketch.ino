@@ -5,10 +5,17 @@
  * binary packets to the backend over UDP. Each node is assigned a unique
  * DEVICE_ID (1, 2, or 3) that the server maps to "IMU_1" / "IMU_2" / "IMU_3".
  *
+ * WiFi modes:
+ *   - One ESP must have IS_AP set to true — it creates the WiFi network.
+ *   - The other ESPs (IS_AP false) join that network as stations.
+ *   - Your computer running backend/server.py also joins the AP's network.
+ *     The AP assigns IPs via DHCP starting at 192.168.4.2.
+ *
  * Before flashing each board:
  *   1. Set DEVICE_ID (1, 2, or 3)
- *   2. Set WIFI_SSID and WIFI_PASSWORD
- *   3. Set SERVER_IP to the machine running backend/server.py
+ *   2. Set IS_AP to true on exactly one board
+ *   3. Keep AP_SSID / AP_PASSWORD the same on all boards
+ *   4. Set SERVER_IP to the backend computer's IP on the AP network
  *
  * Wiring (MPU6050 → ESP32, default I2C pins):
  *   VCC → 3V3      GND → GND
@@ -24,11 +31,17 @@
 // ----- Configuration ---------------------------------------------------------
 #define DEVICE_ID 1                 // 1 = IMU_1, 2 = IMU_2, 3 = IMU_3
 
-#define WIFI_SSID     "YOUR_SSID"
-#define WIFI_PASSWORD "YOUR_PASSWORD"
+// Set to true on exactly ONE ESP — that board hosts the WiFi network.
+// All other boards (and your computer) connect to it as stations.
+#define IS_AP true
+
+#define AP_SSID     "IronForm"
+#define AP_PASSWORD "ironform123"
 
 // Backend server IP + UDP port (must match UDP_PORT in backend/server.py)
-const IPAddress SERVER_IP(192, 168, 1, 100);
+// When using AP mode, your computer will get an IP like 192.168.4.2
+// (the AP ESP itself is 192.168.4.1). Set this to your computer's IP.
+const IPAddress SERVER_IP(192, 168, 4, 2);
 const uint16_t  SERVER_PORT = 9870;
 
 // MPU6050 I2C address (0x68 with AD0=LOW, 0x69 with AD0=HIGH)
@@ -86,25 +99,39 @@ bool mpuRead(int16_t &ax, int16_t &ay, int16_t &az,
 }
 
 // ----- WiFi ------------------------------------------------------------------
-void wifiConnect() {
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);             // lower latency, consistent timing
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+void wifiSetup() {
+  if (IS_AP) {
+    // This ESP hosts the network — other ESPs and your computer connect to it.
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(AP_SSID, AP_PASSWORD);
+    delay(100);
+    Serial.printf("[WiFi] AP started. SSID=%s  IP=%s\n",
+                  AP_SSID,
+                  WiFi.softAPIP().toString().c_str());
+    Serial.printf("[WiFi] Connect your computer to '%s' and note the IP it gets.\n", AP_SSID);
+    Serial.printf("[WiFi] Sending to server %s:%u\n",
+                  SERVER_IP.toString().c_str(), SERVER_PORT);
+  } else {
+    // Station mode — connect to the AP ESP's network.
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    WiFi.begin(AP_SSID, AP_PASSWORD);
 
-  Serial.print("[WiFi] Connecting");
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(250);
-    Serial.print('.');
-    if (millis() - start > 20000) {
-      Serial.println("\n[WiFi] Timeout — restarting");
-      ESP.restart();
+    Serial.print("[WiFi] Connecting to AP");
+    unsigned long start = millis();
+    while (WiFi.status() != WL_CONNECTED) {
+      delay(250);
+      Serial.print('.');
+      if (millis() - start > 20000) {
+        Serial.println("\n[WiFi] Timeout — restarting");
+        ESP.restart();
+      }
     }
+    Serial.printf("\n[WiFi] Connected. IP=%s  → server %s:%u\n",
+                  WiFi.localIP().toString().c_str(),
+                  SERVER_IP.toString().c_str(),
+                  SERVER_PORT);
   }
-  Serial.printf("\n[WiFi] Connected. IP=%s  → server %s:%u\n",
-                WiFi.localIP().toString().c_str(),
-                SERVER_IP.toString().c_str(),
-                SERVER_PORT);
 }
 
 // ----- Arduino entry points --------------------------------------------------
@@ -113,7 +140,7 @@ void setup() {
   delay(200);
 
   mpuInit();
-  wifiConnect();
+  wifiSetup();
 
   payload.device_id    = DEVICE_ID;
   payload.sequence_num = 0;
@@ -121,8 +148,8 @@ void setup() {
 }
 
 void loop() {
-  if (WiFi.status() != WL_CONNECTED) {
-    wifiConnect();
+  if (!IS_AP && WiFi.status() != WL_CONNECTED) {
+    wifiSetup();
     return;
   }
 

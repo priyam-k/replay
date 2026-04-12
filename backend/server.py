@@ -323,11 +323,23 @@ def quats_to_frame() -> dict:
             "yaw": round(yaw, 1),
         }
 
+    # Per-IMU raw quaternions and world positions for 3D sensor overlay
+    imu_quaternions = {}
+    imu_positions = {}
+    for imu_name, joint_name in imu_joint_map.items():
+        q = device_quats[imu_name]  # Madgwick [w, x, y, z]
+        imu_quaternions[imu_name] = [float(q[0]), float(q[1]), float(q[2]), float(q[3])]
+        frontend_name = fk_to_frontend.get(joint_name)
+        if frontend_name and frontend_name in joints:
+            imu_positions[imu_name] = joints[frontend_name]
+
     return {
         "joints": joints,
         "activeJoints": active_joints,
         "euler_angles": euler_angles,
         "decomposed_angles": frame.get("decomposed_angles", {}),
+        "imu_quaternions": imu_quaternions,
+        "imu_positions": imu_positions,
     }
 
 

@@ -13,6 +13,7 @@ function App() {
   const [startedAt] = useState(() => performance.now());
   const [now, setNow] = useState(() => performance.now());
   const [mode, setMode] = useState<RenderMode>('skeleton');
+  const [showIMU, setShowIMU] = useState(false);
   const [trackingMode, setTrackingMode] = useState<'arm' | 'leg'>('arm');
 
   // Sync tracking mode from server frames
@@ -55,6 +56,15 @@ function App() {
         <div className="flex items-center gap-3">
           <ModeToggle mode={mode} onChange={setMode} />
           <TrackingModeToggle mode={trackingMode} onChange={handleTrackingMode} />
+          <button
+            onClick={() => setShowIMU((v) => !v)}
+            className={`border px-3 py-1 text-[11px] font-semibold tracking-[0.25em] transition-colors ${showIMU
+                ? 'border-iron-good bg-iron-good/20 text-iron-good'
+                : 'border-iron-border bg-iron-bg text-iron-muted hover:text-iron-text'
+              }`}
+          >
+            IMU
+          </button>
           <div
             className={`flex items-center gap-2 border px-3 py-1 text-[11px] font-semibold tracking-[0.25em] ${source === 'ws'
                 ? 'border-iron-good/50 bg-iron-good/10 text-iron-good'
@@ -175,7 +185,7 @@ function App() {
             <span>SKELETON</span>
             <span className="text-iron-good/80">● {activeCount} TRACKED</span>
           </div>
-          <Skeleton3D frame={frame} mode={mode} />
+          <Skeleton3D frame={frame} mode={mode} showIMU={showIMU} />
         </section>
       </main>
     </div>
