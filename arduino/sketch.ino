@@ -35,13 +35,12 @@
 // All other boards (and your computer) connect to it as stations.
 #define IS_AP true
 
-#define AP_SSID     "IronForm"
-#define AP_PASSWORD "ironform123"
+#define AP_SSID     "Replay"
+#define AP_PASSWORD "replay123"
 
 // Backend server IP + UDP port (must match UDP_PORT in backend/server.py)
-// When using AP mode, your computer will get an IP like 192.168.4.2
-// (the AP ESP itself is 192.168.4.1). Set this to your computer's IP.
-const IPAddress SERVER_IP(192, 168, 4, 2);
+// Mac connected to Replay network and got 192.168.4.3 (AP ESP is 192.168.4.1).
+const IPAddress SERVER_IP(192, 168, 4, 10);
 const uint16_t  SERVER_PORT = 9870;
 
 // MPU6050 I2C address (0x68 with AD0=LOW, 0x69 with AD0=HIGH)

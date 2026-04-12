@@ -72,10 +72,11 @@ IMU_STALE_TIMEOUT = 2.0
 # provides chest orientation into skeleton_server via the ARKT pipeline.
 SKELETON_SERVER_URL = "ws://127.0.0.1:8769"
 
-SKELETON_RELAY_MAP: Dict[str, str] = {
-    "IMU_2": "upper_arm_r",   # right upper arm  → rightElbow in viewer
-    "IMU_3": "forearm_r",     # right forearm     → rightWrist in viewer
-    # "IMU_1": "chest",       # skipped — phone handles chest via ARKit
+# Maps IMU name → skeleton_server sensor ID → FK joint name (for calibration lookup)
+SKELETON_RELAY_MAP: Dict[str, tuple] = {
+    "IMU_2": ("upper_arm_r", "upper_arm"),  # tricep sensor → rightShoulder worldRot
+    "IMU_3": ("forearm_r",   "forearm"),    # forearm sensor → rightElbow worldRot
+    # "IMU_1": ("chest", "chest"),          # skipped — phone handles chest via ARKit
 }
 
 _skeleton_ws = None  # live WS connection to skeleton_server, or None
@@ -164,9 +165,9 @@ calibration_progress = 0.0  # 0.0 → 1.0
 #   Board top faces outward → board +X = wearer's LEFT (mirrored), so negate X.
 #   Board +Y = up, board +Z = forward. → [-X, +Y, +Z]
 axis_remaps: Dict[str, list] = {
-    "IMU_1": [[-1, 0], [1, 1], [-1, 2]],  # chest:     Roll=-X, Pitch=+Y, Yaw=-Z
-    "IMU_2": [[1, 1],  [1, 2], [-1, 0]],  # upper arm: Roll=+Y, Pitch=+Z, Yaw=-X
-    "IMU_3": [[1, 1],  [-1, 2], [-1, 0]], # forearm:   Roll=+Y, Pitch=-Z, Yaw=-X
+    "IMU_1": [[-1, 0], [1, 1], [-1, 2]],  # chest:     keep existing (tuned for chest mount)
+    "IMU_2": [[1, 0],  [1, 1], [1, 2]],   # upper arm: identity — let Madgwick use raw axes
+    "IMU_3": [[1, 0],  [1, 1], [1, 2]],   # forearm:   identity — let Madgwick use raw axes
 }
 
 AXIS_LABELS = {"+X": [1, 0], "-X": [-1, 0], "+Y": [1, 1], "-Y": [-1, 1], "+Z": [1, 2], "-Z": [-1, 2], "0": [0, 0]}
@@ -602,10 +603,23 @@ async def broadcast_loop(mock: bool, fps: int = 20):
 
         # ── Relay arm quaternions to skeleton_server (point-cloud pipeline) ──
         # Madgwick gives [w,x,y,z]; skeleton_server expects [x,y,z,w].
+        # Apply T-pose calibration offset if available so the viewer sees a
+        # rest-pose-relative rotation rather than a raw boot-frame quaternion.
         if _skeleton_ws is not None:
-            for imu_name, sensor_id in SKELETON_RELAY_MAP.items():
-                q = device_quats[imu_name]  # [w, x, y, z]
-                q_xyzw = [float(q[1]), float(q[2]), float(q[3]), float(q[0])]
+            cal = fk_engine.calibration_quats  # dict of joint_name→[x,y,z,w] or None
+            for imu_name, (sensor_id, fk_joint) in SKELETON_RELAY_MAP.items():
+                q_wxyz = device_quats[imu_name]  # Madgwick [w, x, y, z]
+                q_scipy = np.array([q_wxyz[1], q_wxyz[2], q_wxyz[3], q_wxyz[0]])  # → [x,y,z,w]
+
+                if cal is not None and fk_joint in cal:
+                    # cal[fk_joint] is already inv(q_tpose) as a Rotation object.
+                    # q_rel = inv(q_tpose) * q_live — rotation relative to T-pose frame.
+                    # In T-pose: output = identity. On movement: output = delta from T-pose.
+                    q_rel = (cal[fk_joint] * Rotation.from_quat(q_scipy)).as_quat()
+                    q_xyzw = q_rel.tolist()
+                else:
+                    q_xyzw = q_scipy.tolist()
+
                 try:
                     await _skeleton_ws.send(json.dumps({"id": sensor_id, "q": q_xyzw}))
                 except Exception:
