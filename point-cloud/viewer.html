@@ -55,6 +55,54 @@
         display: flex; align-items: center; gap: 8px;
       }
       #res-slider { width: 130px; accent-color: #5ec2f0; cursor: pointer; }
+
+      /* ── IMU Axis Config Panel ── */
+      #imu-panel {
+        display: none;
+        position: fixed; top: 12px; right: 12px;
+        background: rgba(3, 7, 18, 0.92);
+        border: 1px solid rgba(94, 194, 240, 0.5);
+        border-radius: 10px; padding: 12px 16px;
+        font-size: 12px; z-index: 20; min-width: 260px;
+        color: #d8e6ff;
+      }
+      #imu-panel.visible { display: block; }
+      #imu-panel h3 {
+        margin: 0 0 10px; font-size: 11px; letter-spacing: 1.5px;
+        color: #5ec2f0; text-transform: uppercase;
+      }
+      .imu-section { margin-bottom: 14px; }
+      .imu-section:last-child { margin-bottom: 0; }
+      .imu-section-title {
+        color: #a9bfe8; margin-bottom: 7px; font-size: 10px;
+        letter-spacing: 1px; text-transform: uppercase;
+        border-bottom: 1px solid rgba(120,154,214,0.2); padding-bottom: 4px;
+      }
+      .imu-axes {
+        display: grid; grid-template-columns: 50px 1fr; gap: 5px 10px;
+        align-items: center; margin-bottom: 6px;
+      }
+      .imu-axes label { color: #6a7fa8; font-size: 11px; }
+      .imu-axes select {
+        background: #0d1524; color: #d8e6ff;
+        border: 1px solid rgba(120,154,214,0.3);
+        border-radius: 4px; padding: 3px 6px;
+        font-size: 11px; font-family: inherit; cursor: pointer;
+        width: 100%;
+      }
+      .imu-axes select:focus { outline: 1px solid #5ec2f0; }
+      .imu-reset {
+        margin-top: 4px; padding: 3px 10px; font-size: 10px;
+        background: rgba(60,95,158,0.25); color: #a9bfe8;
+        border: 1px solid rgba(120,154,214,0.3);
+        border-radius: 4px; cursor: pointer; font-family: inherit;
+        letter-spacing: 0.5px;
+      }
+      .imu-reset:hover { background: rgba(60,95,158,0.55); color: #d8e6ff; }
+      #imu-panel .imu-hint {
+        margin-top: 10px; font-size: 10px; color: #4a5f7a;
+        border-top: 1px solid rgba(120,154,214,0.15); padding-top: 7px;
+      }
     </style>
   </head>
   <body>
@@ -62,7 +110,7 @@
     <div id="hud">starting...</div>
     <div id="hint">
       Drag to orbit · Scroll to zoom<br>
-      [R] record/stop · [L] go live · [S] save · [C] clear · [K] recalibrate floor · [B] body view<br>
+      [R] record/stop · [L] go live · [S] save · [C] clear · [K] recalibrate floor + IMU T-pose · [B] body view · [I] IMU axes<br>
       RES slider — low: large soft splats · high: small crisp points<br>
       Drag a .replay file to reload a saved session
     </div>
@@ -71,6 +119,7 @@
       <input id="tl-slider" type="range" min="0" max="1000" value="0" step="1">
       <span id="tl-total">0.0 s</span>
     </div>
+    <div id="imu-panel"></div>
     <div id="res-panel">
       <span>RES</span>
       <input id="res-slider" type="range" min="0" max="100" value="30" step="1">
@@ -238,7 +287,7 @@
       const SK_SENSOR = {
         hip: null, neck: null, head: null,
         chest: 'chest',
-        leftShoulder: null,  leftElbow:  'upper_arm_l', leftWrist:  'forearm_l',
+        leftShoulder:  null, leftElbow:  'upper_arm_l', leftWrist:  'forearm_l',
         rightShoulder: null, rightElbow: 'upper_arm_r', rightWrist: 'forearm_r',
         leftHip: null,  leftKnee:  'upper_leg_l', leftAnkle:  'lower_leg_l',
         rightHip: null, rightKnee: 'upper_leg_r', rightAnkle: 'lower_leg_r',
@@ -262,6 +311,113 @@
 
       // Coordinate correction: CMMotionManager (Z-up) → Three.js (Y-up)
       const QCOORD_GLOBAL = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
+      const BACKEND_SENSORS = new Set([
+        'upper_arm_r', 'forearm_r', 'upper_arm_l', 'forearm_l',
+        'upper_leg_r', 'lower_leg_r', 'upper_leg_l', 'lower_leg_l',
+      ]);
+      // Twist axes per joint for swing-twist decomposition (bone longitudinal axis).
+      // Matches ESP-integration configs.py: twist_axis=[1,0,0] for arms (horizontal
+      // rest direction in T-pose), [0,-1,0] for legs (downward rest direction).
+      const SENSOR_TWIST_AXES = {
+        rightElbow:    new THREE.Vector3(1, 0, 0),
+        rightWrist:    new THREE.Vector3(1, 0, 0),
+        leftElbow:     new THREE.Vector3(-1, 0, 0),
+        leftWrist:     new THREE.Vector3(-1, 0, 0),
+        leftKnee:      new THREE.Vector3(0, -1, 0),
+        leftAnkle:     new THREE.Vector3(0, -1, 0),
+        rightKnee:     new THREE.Vector3(0, -1, 0),
+        rightAnkle:    new THREE.Vector3(0, -1, 0),
+      };
+
+      // Rest-pose bone direction per joint (unit vector along bone in T-pose).
+      // Matches ESP-integration configs.py rest_direction values.
+      // Arms extend horizontally; legs/spine point up/down.
+      const SK_REST_DIR = {
+        hip:            [0,  0,     0],    // root — no bone
+        chest:          [0,  1,     0],    // spine: upward
+        neck:           [0,  1,     0],
+        head:           [0,  1,     0],
+        leftShoulder:   [-1, 0,     0],    // lateral left
+        leftElbow:      [-1, 0,     0],    // horizontal left (T-pose)
+        leftWrist:      [-1, 0,     0],
+        rightShoulder:  [1,  0,     0],    // lateral right
+        rightElbow:     [1,  0,     0],    // horizontal right (T-pose)
+        rightWrist:     [1,  0,     0],
+        leftHip:        [-1, 0,     0],    // lateral left
+        leftKnee:       [0, -1,     0],    // straight down (standing)
+        leftAnkle:      [0, -1,     0],
+        rightHip:       [1,  0,     0],    // lateral right
+        rightKnee:      [0, -1,     0],
+        rightAnkle:     [0, -1,     0],
+      };
+
+      // Bone lengths (metres) — matches SK_OFFSET magnitudes.
+      const SK_BONE_LEN = {
+        hip:            0,
+        chest:          0.32,
+        neck:           0.17,
+        head:           0.15,
+        leftShoulder:   0.26,   // √(0.23²+0.12²) ≈ 0.26
+        leftElbow:      0.32,
+        leftWrist:      0.30,
+        rightShoulder:  0.26,
+        rightElbow:     0.32,
+        rightWrist:     0.30,
+        leftHip:        0.12,
+        leftKnee:       0.50,
+        leftAnkle:      0.50,
+        rightHip:       0.12,
+        rightKnee:      0.50,
+        rightAnkle:     0.50,
+      };
+
+      const tPoseChestCalibration = { chestQ: null };
+
+      function getRawViewerQuat(sensorId, sensorQuats) {
+        if (!sensorId) return null;
+        const q = sensorQuats[sensorId];
+        if (!q) return null;
+        const raw = new THREE.Quaternion(q[0], q[1], q[2], q[3]);
+        return BACKEND_SENSORS.has(sensorId) ? raw : QCOORD_GLOBAL.clone().multiply(raw);
+      }
+
+      function getCalibratedQuat(sensorId, sensorQuats, chestQ = null) {
+        const raw = getRawViewerQuat(sensorId, sensorQuats);
+        if (!raw) return null;
+        if (sensorId === 'chest' && tPoseChestCalibration.chestQ && chestQ) {
+          return tPoseChestCalibration.chestQ.clone().invert().multiply(chestQ.clone());
+        }
+        return raw;
+      }
+
+      function findNearestSensorAncestorJoint(jointName) {
+        let ancestor = SK_PARENT[jointName];
+        while (ancestor) {
+          if (SK_SENSOR[ancestor]) return ancestor;
+          ancestor = SK_PARENT[ancestor];
+        }
+        return null;
+      }
+
+      // Swing-twist decomposition: q = q_swing * q_twist
+      // Swing changes bone direction, twist rotates around bone axis.
+      function decomposeSwingTwist(q, twistAxis) {
+        const axis = twistAxis.clone().normalize();
+        const vec = new THREE.Vector3(q.x, q.y, q.z);
+        const projection = axis.multiplyScalar(vec.dot(axis));
+        const twist = new THREE.Quaternion(projection.x, projection.y, projection.z, q.w);
+        const normSq = twist.x * twist.x + twist.y * twist.y + twist.z * twist.z + twist.w * twist.w;
+
+        if (normSq < 1e-10) {
+          return { swing: q.clone(), twist: new THREE.Quaternion() };
+        }
+
+        twist.normalize();
+        return {
+          swing: q.clone().multiply(twist.clone().invert()),
+          twist,
+        };
+      }
 
       // ── Leg IK — 2-bone, ankle pinned to floor ─────────────────────────────
       function _solveTwoBoneIK(rootPos, target, upper, lower, hintDir) {
@@ -397,61 +553,101 @@
         applyArmRagdoll(pos, activeSet);
       }
 
-      // ── Forward kinematics ─────────────────────────────────────────────────
-      // rootPos: [x, y, z] — VIO position of the phone (= chest position)
-      // sensorQuats: { sensorId: [x, y, z, w] }
-      // Returns { jointName: THREE.Vector3 }
+      // ── Forward kinematics (ported from ESP-integration kinematics.py) ─────
+      // Algorithm from ForwardKinematics.compute():
+      //   1. q_calibrated = q_cal_inv * q_raw  (T-pose offset removal)
+      //   2. q_relative   = inv(nearest_sensor_ancestor_cal) * q_child_cal
+      //   3. dirRot       = parent_dirRot * swing(q_relative)  (twist stripped)
+      //   4. position     = parent_pos + dirRot.apply(rest_direction * bone_length)
       //
-      // Convention: sensors give ABSOLUTE world-space orientation (CMMotionManager /
-      // MPU DMP mode). The world rotation at each joint = sensor quat if present,
-      // else inherited from parent. The child position = parent_pos +
-      // worldRot_of_parent.apply(child_offset). T-pose calibration can be added
-      // later by pre-multiplying by the inverse of the T-pose reading.
+      // Key difference from old viewer FK: uses rest_direction vectors (not offset
+      // vectors) and applies the CURRENT joint's dirRot to place the bone tip,
+      // matching the ESP-integration branch exactly.
       function computeFK(rootPos, sensorQuats) {
-        const pos = {};  // joint → THREE.Vector3
-        const rot = {};  // joint → THREE.Quaternion (world-space)
+        const pos = {};     // joint → THREE.Vector3
+        const rot = {};     // joint → THREE.Quaternion (full world-space)
+        const calRot = {};  // joint → THREE.Quaternion (calibrated)
+        const dirRot = {};  // joint → THREE.Quaternion (bone direction, twist stripped)
 
         const IDENTITY = new THREE.Quaternion();
 
-        // CMMotionManager (and MPU DMP) emit quaternions in a Z-up reference frame
-        // (world Z = vertical), but Three.js is Y-up.  A -90° rotation about X maps
-        // the Z-up basis to the Y-up basis: Z→Y, Y→-Z.
-        // Pre-multiplying every sensor quaternion by this constant correction means
-        // an upright standing person (Q_raw ≈ +90° about X in CMMotion) becomes
-        // identity in Three.js, and REST_OFFSET Y-axis offsets point the right way.
-        const QCOORD = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2); // -90° X
-
-        function getQ(sensorId) {
-          if (!sensorId) return null;
-          const q = sensorQuats[sensorId];
-          if (!q) return null;
-          // QCOORD * Q_raw  — converts Z-up sensor frame → Y-up Three.js frame
-          return QCOORD.clone().multiply(new THREE.Quaternion(q[0], q[1], q[2], q[3]));
-        }
-
-        // Hip is derived from VIO chest position: hip = chest - chestRot.apply(chestOffset)
-        const chestQ = getQ('chest') || IDENTITY.clone();
-        const chestOffset = new THREE.Vector3(...SK_OFFSET['chest']).applyQuaternion(chestQ);
+        // ── Root: hip derived from VIO chest position ──
+        const chestQ = getRawViewerQuat('chest', sensorQuats) || IDENTITY.clone();
+        // Hip is below chest: hip = chestPos - chestRot.apply(chest_rest_dir * chest_bone_len)
+        const chestBoneVec = new THREE.Vector3(...SK_REST_DIR['chest']).multiplyScalar(SK_BONE_LEN['chest']);
+        const chestOffset = chestBoneVec.clone().applyQuaternion(chestQ);
         pos['hip'] = new THREE.Vector3(...rootPos).sub(chestOffset);
         rot['hip'] = chestQ.clone();
+        calRot['hip'] = chestQ.clone();
+        dirRot['hip'] = chestQ.clone();
 
         for (const name of SK_ORDER) {
           if (name === 'hip') continue;
 
           const parentName = SK_PARENT[name];
-          const parentRot  = rot[parentName];
-          const thisQ      = getQ(SK_SENSOR[name]);
+          const parentDir  = dirRot[parentName];
+          const sensorId   = SK_SENSOR[name];
+          const thisQ      = getRawViewerQuat(sensorId, sensorQuats);
+          const thisCalQ   = getCalibratedQuat(sensorId, sensorQuats, chestQ);
 
-          // World rotation at this joint: sensor if available, else parent (stiff)
-          rot[name] = thisQ ? thisQ.clone() : parentRot.clone();
+          // Full world rotation: sensor if available, else inherit from parent
+          rot[name] = thisQ ? thisQ.clone() : rot[parentName].clone();
+          calRot[name] = thisCalQ ? thisCalQ.clone() : calRot[parentName].clone();
 
-          // Position: parent + parentRot.apply(offset)
-          // We use PARENT rotation to rotate the offset because the offset is defined
-          // in the parent's local frame (T-pose body direction from parent to child).
-          // If this joint has its own sensor, that sensor drives its CHILDREN'S bones,
-          // not the bone connecting parent→this joint (which is driven by parent's sensor).
-          const v = new THREE.Vector3(...SK_OFFSET[name]).applyQuaternion(parentRot);
-          pos[name] = pos[parentName].clone().add(v);
+          // ── Compute direction rotation (for bone placement) ──
+          if (!thisQ || !sensorId) {
+            // No sensor on this joint → inherit parent direction (stiff)
+            dirRot[name] = parentDir.clone();
+          } else {
+            // Find the nearest ancestor that has a sensor
+            const ancestorJoint = findNearestSensorAncestorJoint(name);
+            const ancestorSensor = ancestorJoint ? SK_SENSOR[ancestorJoint] : null;
+
+            // Check if ancestor and this sensor use different coordinate frames
+            // (iPhone QCOORD_GLOBAL vs ESP32 QCOORD_RELAY)
+            const isBackend = BACKEND_SENSORS.has(sensorId);
+            const ancestorIsBackend = ancestorSensor && BACKEND_SENSORS.has(ancestorSensor);
+            const ancestorFrameMismatch = isBackend && !ancestorIsBackend;
+
+            if (ancestorFrameMismatch) {
+              // Backend sensor whose ancestor uses a different QCOORD.
+              // Use the sensor's world quaternion directly — the backend's
+              // QCOORD_RELAY already maps rest-direction to the correct world
+              // direction (e.g. [1,0,0] → right for right arm in T-pose).
+              dirRot[name] = thisQ.clone();
+            } else {
+              // Same coordinate frame: compute relative rotation to ancestor
+              // q_relative = inv(ancestor_calibrated) * child_calibrated
+              const ancestorCal = ancestorJoint
+                ? (calRot[ancestorJoint] || IDENTITY.clone())
+                : IDENTITY.clone();
+              const qRelative = ancestorCal.clone().invert().multiply(calRot[name].clone());
+
+              // Apply swing-twist decomposition if twist axis is defined
+              const twistAxis = SENSOR_TWIST_AXES[name];
+              if (twistAxis) {
+                const { swing } = decomposeSwingTwist(qRelative, twistAxis);
+                dirRot[name] = parentDir.clone().multiply(swing);
+              } else if (!ancestorJoint) {
+                dirRot[name] = calRot[name].clone();
+              } else {
+                dirRot[name] = parentDir.clone().multiply(qRelative);
+              }
+            }
+          }
+
+          // ── Compute position ──
+          // Bone vector = rest_direction * bone_length, rotated by this joint's
+          // direction rotation (matches ESP-integration: direction_rotations[name].apply(bone_vector))
+          const restDir = SK_REST_DIR[name];
+          const boneLen = SK_BONE_LEN[name];
+          if (boneLen > 0) {
+            const boneVec = new THREE.Vector3(...restDir).multiplyScalar(boneLen);
+            const rotatedBone = boneVec.applyQuaternion(dirRot[name]);
+            pos[name] = pos[parentName].clone().add(rotatedBone);
+          } else {
+            pos[name] = pos[parentName].clone();
+          }
         }
 
         return pos;
@@ -756,7 +952,7 @@
             ? `❚❚ FROZEN  ${recCount.toLocaleString()} pts  ${recSkelFrames.length} skel frames`
             : `LIVE  ${liveFilled.toLocaleString()} / ${MAX_LIVE.toLocaleString()} pts`;
         hud.textContent = [
-          `pc: ${connected ? "✓" : "✗"}:8765  skel: ${skelConnected ? "✓" : "✗"}:8767   ${modeStr}`,
+          `pc: ${connected ? "✓" : "✗"}:8765  skel: ${skelConnected ? "✓" : "✗"}:8767  imu: ${imuConnected ? "✓" : "✗"}:8770   ${modeStr}`,
           `rx: ${rx}  skel_rx: ${skRx}  age_ms: ${age >= 0 ? age : "-"}  view: ${bodyMode ? "BODY [B]" : "SKEL [B]"}`,
           `errors: ${errors}`,
         ].join("\n");
@@ -816,6 +1012,7 @@
       function handleSkeletonFrame(data) {
         // data = {ts, root, quats, active}
         skRx++;
+        latestSkelFrame = data;
         if (mode === "frozen") return;   // scrubbing replays recorded frames
 
         // Run FK, post-process (leg IK + arm ragdoll), then render
@@ -934,6 +1131,7 @@
 
       // ── WebSocket: skeleton from skeleton_server ───────────────────────────
       let skWs = null;
+      let latestSkelFrame = null;
 
       function connectSkel() {
         skWs = new WebSocket("ws://127.0.0.1:8767");
@@ -947,6 +1145,162 @@
           try { handleSkeletonFrame(JSON.parse(e.data)); }
           catch (err) { errors++; updateHud(); }
         });
+      }
+
+      // ── WebSocket: backend/server.py (ESP32 IMU calibration) ──────────────
+      let imuWs = null;
+      let imuConnected = false;
+
+      function connectIMU() {
+        imuWs = new WebSocket("ws://127.0.0.1:8770");
+        imuWs.addEventListener("open",  () => { imuConnected = true;  updateHud(); });
+        imuWs.addEventListener("close", () => {
+          imuConnected = false; updateHud();
+          setTimeout(connectIMU, 2000);
+        });
+        imuWs.addEventListener("error", () => {});   // suppress console noise when backend isn't running
+        imuWs.addEventListener("message", (e) => {
+          try {
+            const msg = JSON.parse(e.data);
+            if (msg.type === "axis_remaps") applyRemapUpdate(msg.remaps);
+          } catch {}
+        });
+      }
+
+      function calibrateIMU() {
+        if (imuWs && imuWs.readyState === WebSocket.OPEN) {
+          imuWs.send("calibrate");
+          console.log("[IMU] calibrate sent");
+        } else {
+          console.warn("[IMU] backend not connected — calibrate skipped");
+        }
+      }
+
+      // ── IMU Axis Config Panel ──────────────────────────────────────────────
+      // Sends remap:IMU_NAME:+X,+Y,+Z to backend/server.py (port 8770).
+      // Backend resets the Madgwick filter and invalidates calibration on remap.
+      // Options per output axis: +X -X +Y -Y +Z -Z
+      // Upper arm = IMU_2, Forearm = IMU_3.
+
+      const AXIS_OPTIONS = ['+X','-X','+Y','-Y','+Z','-Z'];
+      const IMU_REMAP_TARGETS = [
+        { id: 'IMU_2', label: 'UPPER ARM' },
+        { id: 'IMU_3', label: 'FOREARM'   },
+      ];
+
+      // Mirrors backend axis_remaps — updated when server broadcasts axis_remaps.
+      // Defaults must match backend/server.py axis_remaps.
+      // Physical motion reference (from T-pose, right arm extended):
+      //   IMU_2 (upper arm): Roll- = left,  Pitch+ = wrist back,  Yaw- = down
+      //   IMU_3 (forearm):   Roll+ = left (fwd),  Pitch- = wrist back,  Yaw+ = up
+      const currentRemaps = {
+        IMU_2: ['+Y', '+Z', '-X'],   // upper arm: Roll=+Y, Pitch=+Z, Yaw=-X
+        IMU_3: ['+Y', '-Z', '-X'],   // forearm:   Roll=+Y, Pitch=-Z, Yaw=-X
+      };
+
+      let imuPanelVisible = false;
+
+      function buildIMUPanel() {
+        const panel = document.getElementById('imu-panel');
+        panel.innerHTML = '<h3>IMU Axis Config</h3>';
+
+        for (const { id, label } of IMU_REMAP_TARGETS) {
+          const sec = document.createElement('div');
+          sec.className = 'imu-section';
+
+          const title = document.createElement('div');
+          title.className = 'imu-section-title';
+          title.textContent = `${label}  (${id})`;
+          sec.appendChild(title);
+
+          const grid = document.createElement('div');
+          grid.className = 'imu-axes';
+
+          const axLabels = ['out-X →', 'out-Y →', 'out-Z →'];
+          for (let i = 0; i < 3; i++) {
+            const lbl = document.createElement('label');
+            lbl.textContent = axLabels[i];
+
+            const sel = document.createElement('select');
+            sel.id = `remap_${id}_${i}`;
+            for (const opt of AXIS_OPTIONS) {
+              const o = document.createElement('option');
+              o.value = opt; o.textContent = opt;
+              if (opt === currentRemaps[id][i]) o.selected = true;
+              sel.appendChild(o);
+            }
+            sel.addEventListener('change', () => sendRemap(id));
+
+            grid.appendChild(lbl);
+            grid.appendChild(sel);
+          }
+          sec.appendChild(grid);
+
+          const resetBtn = document.createElement('button');
+          resetBtn.className = 'imu-reset';
+          const dfl = REMAP_DEFAULTS[id];
+          resetBtn.textContent = `Reset to ${dfl.join(' ')}`;
+          resetBtn.addEventListener('click', () => resetRemap(id));
+          sec.appendChild(resetBtn);
+
+          panel.appendChild(sec);
+        }
+
+        const hint = document.createElement('div');
+        hint.className = 'imu-hint';
+        hint.textContent = '[K] T-pose calibrate after changing axes · [I] close';
+        panel.appendChild(hint);
+      }
+
+      function sendRemap(imuId) {
+        const axes = [0, 1, 2].map(i => {
+          const sel = document.getElementById(`remap_${imuId}_${i}`);
+          return sel ? sel.value : '+X';
+        });
+        currentRemaps[imuId] = axes;
+        if (imuWs && imuWs.readyState === WebSocket.OPEN) {
+          imuWs.send(`remap:${imuId}:${axes.join(',')}`);
+          console.log(`[IMU] remap:${imuId}:${axes.join(',')}`);
+        } else {
+          console.warn('[IMU] not connected — remap not sent');
+        }
+      }
+
+      const REMAP_DEFAULTS = {
+        IMU_2: ['+Y', '+Z', '-X'],   // upper arm
+        IMU_3: ['+Y', '-Z', '-X'],   // forearm
+      };
+
+      function resetRemap(imuId) {
+        const defaults = REMAP_DEFAULTS[imuId] || ['+X', '+Y', '+Z'];
+        for (let i = 0; i < 3; i++) {
+          const sel = document.getElementById(`remap_${imuId}_${i}`);
+          if (sel) sel.value = defaults[i];
+        }
+        sendRemap(imuId);
+      }
+
+      function toggleIMUPanel() {
+        imuPanelVisible = !imuPanelVisible;
+        const panel = document.getElementById('imu-panel');
+        if (imuPanelVisible) {
+          buildIMUPanel();
+          panel.classList.add('visible');
+        } else {
+          panel.classList.remove('visible');
+        }
+      }
+
+      // Sync selects when backend broadcasts updated remaps (e.g. after another client changes them).
+      function applyRemapUpdate(remaps) {
+        for (const [imuId, axes] of Object.entries(remaps)) {
+          if (!currentRemaps[imuId]) continue;
+          currentRemaps[imuId] = axes;
+          for (let i = 0; i < 3; i++) {
+            const sel = document.getElementById(`remap_${imuId}_${i}`);
+            if (sel && axes[i]) sel.value = axes[i];
+          }
+        }
       }
 
       // ── Keys ───────────────────────────────────────────────────────────────
@@ -972,14 +1326,25 @@
             }
             break;
           case "K":
-            // Recalibrate floor: assume phone is currently at PHONE_HEIGHT_M above ground
+            // Recalibrate floor (phone) + T-pose (ESP32 IMU sensors)
+            // Stand in T-pose when pressing this.
             skelYOffset = null;   // applyYOffset() will re-snap on next skeleton frame
             syncCloudOffset();    // snap clouds back to Y=0 until new offset is known
+            if (latestSkelFrame?.quats?.chest) {
+              tPoseChestCalibration.chestQ = getRawViewerQuat('chest', latestSkelFrame.quats);
+              console.log("[IMU] chest-relative T-pose anchor captured");
+            } else {
+              console.warn("[IMU] no live chest frame; chest-relative anchor unchanged");
+            }
+            calibrateIMU();       // send "calibrate" to backend/server.py
             break;
           case "B":
             bodyMode = !bodyMode;
             if (!bodyMode) hideBody();
             updateHud();
+            break;
+          case "I":
+            toggleIMUPanel();
             break;
           case "ARROWLEFT":
             if (mode === "frozen") _showSkelFrame(_tlFrameIdx - 1);
@@ -1007,6 +1372,7 @@
       hud.textContent = "booted — connecting…";
       connectPC();
       connectSkel();
+      connectIMU();
       animate();
     </script>
   </body>

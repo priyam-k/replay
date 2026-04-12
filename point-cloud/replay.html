@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>REPLAY</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@300;400;500;600&display=swap" rel="stylesheet" />
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" />
+<link href="./styles/shared.css" rel="stylesheet" />
+<script>
+tailwind.config = {
+  theme: {
+    extend: {
+      colors: {
+        primary: "#953632",
+        secondary: "#2E6897",
+        surface: "#ffffff",
+        bg: "#f5f2f1",
+        "bg-alt": "#ebe6e4",
+        success: "#3db87a",
+        muted: "#8a8280",
+        "on-surface": "#1f1a19",
+        "border-subtle": "#e0dbd9",
+      },
+      fontFamily: {
+        headline: ["Space Grotesk", "sans-serif"],
+        body: ["Inter", "sans-serif"],
+        mono: ["IBM Plex Mono", "monospace"],
+      },
+    },
+  },
+};
+</script>
+</head>
+<body class="font-body overflow-x-hidden">
+
+<!-- Cursor glow -->
+<div id="cursor-glow"></div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     HERO / LANDING PAGE
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div id="hero-page">
+
+  <!-- Nav -->
+  <header class="fixed top-0 w-full z-50 bg-[#f5f2f1]/90 backdrop-blur-sm border-b border-border-subtle">
+    <div class="grid grid-cols-3 items-center px-8 md:px-12 h-14 max-w-[1400px] mx-auto">
+      <span class="flex items-center gap-2 text-xl font-bold tracking-tighter text-primary font-headline">
+        <svg class="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
+        </svg>
+        REPLAY
+      </span>
+      <nav class="hidden md:flex items-center justify-center gap-8">
+        <a class="font-headline uppercase tracking-[0.05em] text-xs font-bold text-primary border-b-2 border-primary pb-0.5" href="#">HOME</a>
+        <a class="font-headline uppercase tracking-[0.05em] text-xs font-bold text-muted hover:text-primary transition-colors" href="#sensors">SENSORS</a>
+        <a class="font-headline uppercase tracking-[0.05em] text-xs font-bold text-muted hover:text-primary transition-colors" href="#recordings">LIBRARY</a>
+      </nav>
+      <div class="flex items-center justify-end gap-3">
+        <button class="btn-theme w-8 h-8 flex items-center justify-center text-muted hover:text-primary transition-colors" title="Toggle dark mode">
+          <span class="material-symbols-outlined theme-icon text-lg">dark_mode</span>
+        </button>
+        <button onclick="document.getElementById('hero-launch-btn').click()" class="px-5 py-2 bg-primary text-white font-headline font-bold uppercase tracking-widest text-[10px] hover:bg-primary/90 active:scale-[0.97] transition-all">
+          LAUNCH WORKSPACE
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="relative z-10 pt-28 pb-16 px-6 md:px-12 max-w-[1200px] mx-auto">
+
+    <!-- Hero -->
+    <div class="text-center mb-6">
+      <div class="flex items-center justify-center gap-4 md:gap-6 mb-3">
+        <svg class="w-14 h-14 md:w-[5.5rem] md:h-[5.5rem] flex-shrink-0 text-primary" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
+        </svg>
+        <h1 class="text-7xl md:text-9xl font-bold font-headline text-primary tracking-tighter leading-none">
+          REPLAY
+        </h1>
+      </div>
+      <p class="font-mono text-muted uppercase tracking-[0.25em] text-xs">
+        real-life motion capture
+      </p>
+    </div>
+
+    <!-- Sample point cloud -->
+    <div id="hero-cloud-wrap" class="mb-4">
+      <div class="absolute bottom-3 right-3 font-mono text-[9px] text-muted uppercase tracking-widest pointer-events-none z-10">
+        SAMPLE CAPTURE // SCROLL TO ROTATE
+      </div>
+    </div>
+
+
+    <div style="padding: 7px"></div>
+
+    <!-- Cloud actions -->
+    <div class="flex items-center justify-center gap-4 mb-14">
+      <label id="hero-upload-label" class="flex items-center gap-2 px-5 py-2 border border-border-subtle bg-surface text-muted font-headline font-bold uppercase tracking-widest text-[10px] cursor-pointer hover:border-primary hover:text-primary transition-all">
+        <span class="material-symbols-outlined text-sm">upload_file</span>
+        LOAD .REPLAY
+        <input id="hero-file-input" type="file" accept=".replay" class="hidden" />
+      </label>
+      <button id="hero-launch-btn" class="px-5 py-2 bg-primary text-white font-headline font-bold uppercase tracking-widest text-[10px] hover:bg-primary/90 active:scale-[0.97] transition-all">
+        LAUNCH WORKSPACE
+      </button>
+    </div>
+
+    <!-- Two-column: Sensors + Recordings -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-16">
+
+      <!-- Sensors -->
+      <div id="sensors">
+        <div class="border-l-4 border-primary pl-5 mb-5">
+          <h2 class="font-headline font-bold text-lg uppercase tracking-tight">System Nodes</h2>
+          <p class="font-mono text-[10px] text-muted uppercase tracking-widest">Live sensor status</p>
+        </div>
+        <div class="flex flex-col gap-[1px] bg-border-subtle">
+          <div class="bg-surface p-5 flex justify-between items-center group hover:bg-bg transition-colors" id="hs-chest">
+            <div>
+              <span class="font-mono text-[9px] text-muted uppercase tracking-widest">NODE 01</span>
+              <h3 class="font-headline font-semibold text-base text-on-surface">Chest / LiDAR</h3>
+              <div class="flex items-center gap-2 mt-1">
+                <span class="material-symbols-outlined text-muted text-sm">sensors</span>
+                <span class="font-mono text-xs text-muted">:8765 + :8767</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="hs-status font-mono text-[10px] text-primary uppercase font-bold tracking-widest">Disconnected</span>
+              <div class="hs-dot w-2.5 h-2.5 rounded-full bg-muted/30"></div>
+            </div>
+          </div>
+          <div class="bg-surface p-5 flex justify-between items-center group hover:bg-bg transition-colors" id="hs-upper">
+            <div>
+              <span class="font-mono text-[9px] text-muted uppercase tracking-widest">NODE 02</span>
+              <h3 class="font-headline font-semibold text-base text-on-surface">Upper Arm</h3>
+              <div class="flex items-center gap-2 mt-1">
+                <span class="material-symbols-outlined text-muted text-sm">memory</span>
+                <span class="font-mono text-xs text-muted">IMU 2</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="hs-status font-mono text-[10px] text-primary uppercase font-bold tracking-widest">Disconnected</span>
+              <div class="hs-dot w-2.5 h-2.5 rounded-full bg-muted/30"></div>
+            </div>
+          </div>
+          <div class="bg-surface p-5 flex justify-between items-center group hover:bg-bg transition-colors" id="hs-forearm">
+            <div>
+              <span class="font-mono text-[9px] text-muted uppercase tracking-widest">NODE 03</span>
+              <h3 class="font-headline font-semibold text-base text-on-surface">Forearm</h3>
+              <div class="flex items-center gap-2 mt-1">
+                <span class="material-symbols-outlined text-muted text-sm">memory</span>
+                <span class="font-mono text-xs text-muted">IMU 3</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="hs-status font-mono text-[10px] text-primary uppercase font-bold tracking-widest">Disconnected</span>
+              <div class="hs-dot w-2.5 h-2.5 rounded-full bg-muted/30"></div>
+            </div>
+          </div>
+        </div>
+        <div class="flex items-center justify-center gap-2 mt-4">
+          <span class="material-symbols-outlined text-primary text-sm animate-pulse-slow">sync</span>
+          <p class="font-mono text-xs text-muted tracking-wider animate-pulse-slow uppercase">waiting for sensors...</p>
+        </div>
+      </div>
+
+      <!-- Recent Recordings -->
+      <div id="recordings">
+        <div class="border-l-4 border-secondary pl-5 mb-5">
+          <h2 class="font-headline font-bold text-lg uppercase tracking-tight">Recent Captures</h2>
+          <p class="font-mono text-[10px] text-muted uppercase tracking-widest">Session library</p>
+        </div>
+        <div class="bg-surface border border-border-subtle min-h-[200px]">
+          <div id="recordings-list" class="max-h-[300px] overflow-y-auto">
+            <p class="font-mono text-xs text-muted italic p-5">No recordings yet. Hit R to start capturing.</p>
+          </div>
+        </div>
+        <p class="font-mono text-[10px] text-muted mt-3 text-center">
+          Drag a <code class="bg-bg-alt px-1 py-0.5">.replay</code> file anywhere to load
+        </p>
+      </div>
+
+    </div>
+
+    <!-- Feature cards -->
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-[1px] bg-border-subtle mb-16">
+      <div class="md:col-span-8 bg-surface p-10">
+        <h4 class="font-headline font-bold text-2xl mb-3 text-on-surface tracking-tight">Capture motion anywhere.</h4>
+        <p class="text-muted max-w-md mb-6 leading-relaxed text-sm">
+          IMU sensor fusion, LiDAR point clouds, and inverse kinematics —
+          streamed live to your browser. No optical cameras. No studio.
+        </p>
+        <span class="font-mono text-[10px] font-bold text-secondary uppercase tracking-widest">ESP32 + MPU6050 + ARKit</span>
+      </div>
+      <div class="md:col-span-4 bg-primary p-10 flex flex-col justify-between text-white">
+        <span class="material-symbols-outlined text-4xl">architecture</span>
+        <div>
+          <h4 class="font-headline font-bold text-xl mb-1 tracking-tight">20 Hz Madgwick</h4>
+          <p class="text-white/70 text-sm">Real-time AHRS fusion with skeletal FK/IK at sub-frame latency.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <footer class="border-t border-border-subtle pt-6 flex flex-col md:flex-row justify-between items-center">
+      <span class="font-mono text-[10px] text-muted uppercase tracking-widest">Replay Motion Capture</span>
+      <span class="font-mono text-[10px] text-primary uppercase font-bold tracking-widest">Bitcamp 2026</span>
+    </footer>
+  </main>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WORKSPACE
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div id="workspace">
+  <!-- Top sensor bar -->
+  <div id="ws-topbar" class="h-12 flex items-center gap-0 bg-surface border-b border-border-subtle px-4 flex-shrink-0 z-50">
+    <button id="btn-home" class="flex items-center gap-1.5 text-sm font-bold tracking-tighter text-primary font-headline mr-5 hover:opacity-70 transition-opacity cursor-pointer bg-transparent border-none p-0">
+      <svg class="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
+      </svg>
+      REPLAY
+    </button>
+    <div class="sb-sensor flex items-center gap-2 px-4 h-full border-r border-border-subtle text-xs text-muted font-mono" id="sb-pc">
+      <div class="sb-dot w-[7px] h-[7px] rounded-full bg-muted/30 transition-all"></div>LiDAR :8765
+    </div>
+    <div class="sb-sensor flex items-center gap-2 px-4 h-full border-r border-border-subtle text-xs text-muted font-mono" id="sb-skel">
+      <div class="sb-dot w-[7px] h-[7px] rounded-full bg-muted/30 transition-all"></div>Skeleton :8767
+    </div>
+    <div class="sb-sensor flex items-center gap-2 px-4 h-full border-r border-border-subtle text-xs text-muted font-mono" id="sb-imu">
+      <div class="sb-dot w-[7px] h-[7px] rounded-full bg-muted/30 transition-all"></div>IMU :8770
+    </div>
+    <div id="sb-mode" class="ml-auto font-mono text-xs font-bold uppercase tracking-widest text-muted">LIVE</div>
+    <button class="btn-theme ml-3 w-8 h-8 flex items-center justify-center text-muted hover:text-primary transition-colors flex-shrink-0" title="Toggle dark mode">
+      <span class="material-symbols-outlined theme-icon text-base">dark_mode</span>
+    </button>
+  </div>
+
+  <!-- Layout row -->
+  <div class="flex flex-1 min-h-0">
+    <div id="avatar-panel">
+      <div id="avatar-canvas-wrap"></div>
+      <div class="absolute bottom-2 left-0 right-0 text-center font-mono text-[9px] text-muted uppercase tracking-widest pointer-events-none">avatar</div>
+    </div>
+    <div id="main-view"></div>
+  </div>
+
+  <!-- Toolbar -->
+  <div id="toolbar" class="h-[52px] flex items-center gap-1 bg-surface border-t border-border-subtle px-3 flex-shrink-0 z-50" style="margin-left:390px;">
+    <button class="tb-btn" id="btn-rec" title="Record [R]">
+      <span style="color:#953632">&#9679;</span> Record <span class="key">R</span>
+    </button>
+    <button class="tb-btn" id="btn-live" title="Go Live [L]">
+      <span class="material-symbols-outlined text-sm">sensors</span> Live <span class="key">L</span>
+    </button>
+    <button class="tb-btn" id="btn-save" title="Save [S]">
+      <span class="material-symbols-outlined text-sm">save</span> Save <span class="key">S</span>
+    </button>
+    <div class="w-px h-6 bg-border-subtle mx-1"></div>
+    <button class="tb-btn" id="btn-calib" title="T-pose calibrate [K]">
+      <span class="material-symbols-outlined text-sm">tune</span> Calibrate <span class="key">K</span>
+    </button>
+    <button class="tb-btn" id="btn-body" title="Toggle body mesh [B]">
+      <span class="material-symbols-outlined text-sm">person</span> Body <span class="key">B</span>
+    </button>
+    <button class="tb-btn" id="btn-clear" title="Clear point cloud [C]">
+      <span class="material-symbols-outlined text-sm">delete</span> Clear <span class="key">C</span>
+    </button>
+    <div class="w-px h-6 bg-border-subtle mx-1"></div>
+    <div class="flex items-center gap-2 text-[10px] text-muted font-mono">
+      RES <input id="res-slider" type="range" min="0" max="100" value="30" step="1" class="w-20 accent-primary">
+      <span id="res-label">30%</span>
+    </div>
+    <div class="w-px h-6 bg-border-subtle mx-1"></div>
+    <button class="tb-btn" id="btn-settings" title="Settings">
+      <span class="material-symbols-outlined text-sm">settings</span>
+    </button>
+    <span id="tb-pts" class="ml-auto font-mono text-[10px] text-muted tracking-wider"></span>
+  </div>
+
+  <!-- Timeline -->
+  <div id="timeline" style="left:390px;">
+    <button id="btn-play" title="Play/Pause [Space]" class="flex items-center justify-center w-6 h-6 text-muted hover:text-primary transition-colors flex-shrink-0">
+      <span id="play-icon" class="material-symbols-outlined text-base">play_arrow</span>
+    </button>
+    <span id="tl-label" class="font-mono text-xs text-muted min-w-[60px]">0.0 s</span>
+    <input id="tl-slider" type="range" min="0" max="1000" value="0" step="1" class="flex-1 accent-primary cursor-pointer h-1">
+    <span id="tl-total" class="font-mono text-xs text-muted">0.0 s</span>
+  </div>
+
+  <!-- Settings drawer -->
+  <div id="settings-drawer">
+    <div class="mb-6">
+      <div class="sd-title">IMU Axis Mapping</div>
+      <div id="sd-imu-sections"></div>
+    </div>
+    <div class="mb-6">
+      <div class="sd-title">Debug</div>
+      <pre id="debug-stats" class="font-mono text-[11px] text-muted leading-relaxed whitespace-pre">loading...</pre>
+    </div>
+    <div class="mb-6">
+      <div class="sd-title">Shortcuts</div>
+      <div class="font-mono text-[11px] text-muted leading-7">
+        <b>R</b> Record/Stop &nbsp; <b>L</b> Go live &nbsp; <b>S</b> Save<br>
+        <b>C</b> Clear cloud &nbsp; <b>K</b> Calibrate T-pose<br>
+        <b>B</b> Body mesh &nbsp; <b>Space</b> Play/Pause<br>
+        <b>&larr;/&rarr;</b> Scrub frames<br>
+        Drag a <code class="bg-bg-alt px-1">.replay</code> file to load
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.152.2/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.152.2/examples/jsm/"
+}}
+</script>
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -137,6 +137,27 @@ class TestForwardKinematicsArmBasic:
         # So forearm continues in same direction: [0, -0.25, 0] from elbow
         np.testing.assert_array_almost_equal(coordinates["forearm"], [0.15, -0.27, 0], decimal=4)
 
+    def test_upper_arm_twist_does_not_move_elbow(self):
+        """
+        Pure humeral twist around the bone axis should not move the elbow.
+
+        This is the key failure mode for mounted upper-arm IMUs: roll noise or
+        internal/external rotation should not yank the elbow endpoint around.
+        """
+        fk = ForwardKinematics(ARM_CONFIG, smooth_alpha=1.0)
+
+        twist = Rotation.from_rotvec([np.pi / 2, 0, 0]).as_quat()
+        sensor_data = {
+            "chest": np.array([0, 0, 0, 1]),
+            "upper_arm": twist,
+            "forearm": twist,
+        }
+
+        coordinates = fk.compute(sensor_data)
+
+        np.testing.assert_array_almost_equal(coordinates["upper_arm"], [0.45, 0.28, 0], decimal=4)
+        np.testing.assert_array_almost_equal(coordinates["forearm"], [0.70, 0.28, 0], decimal=4)
+
 
 class TestForwardKinematicsCalibration:
     """Test T-pose calibration offset (pre-multiply: q_cal_inv * q_raw)."""
@@ -207,6 +228,25 @@ class TestForwardKinematicsCalibration:
         # Shoulder at [0.15, 0.28, 0]
         # Bone [1,0,0]*0.30 rotated -90°Z → [0, -0.30, 0]
         np.testing.assert_array_almost_equal(coordinates["upper_arm"], [0.15, -0.02, 0], decimal=4)
+
+    def test_upper_arm_angle_uses_chest_not_unsensed_shoulder(self):
+        """
+        Upper-arm angle should be measured relative to the chest sensor, not
+        the intermediate shoulder node which has no sensor.
+        """
+        fk = ForwardKinematics(ARM_CONFIG, smooth_alpha=1.0)
+
+        chest_rot = Rotation.from_rotvec([0, np.pi / 4, 0]).as_quat()
+        sensor_data = {
+            "chest": chest_rot,
+            "upper_arm": chest_rot,
+            "forearm": chest_rot,
+        }
+
+        angles = fk.compute_angles(sensor_data)
+
+        assert abs(angles.get("upper_arm", 999.0)) < 1.0
+        assert abs(angles.get("forearm", 999.0)) < 1.0
 
 
 class TestHierarchicalChain:

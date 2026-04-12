@@ -55,6 +55,18 @@ IMU_PACKET_FMT = "<BH6h"
 IMU_PACKET_SIZE = struct.calcsize(IMU_PACKET_FMT)
 
 TARGET_NAMES = ["IMU_1", "IMU_2", "IMU_3"]
+NOMINAL_SAMPLE_DT = 1.0 / 20.0
+MIN_SAMPLE_DT = 1.0 / 200.0
+MAX_SAMPLE_DT = 0.25
+
+# Stationary detection + gyro bias adaptation. The MPU6050 has enough zero-rate
+# offset that even a few tenths of a degree/sec will accumulate into visible
+# arm drift over a replay, so we continuously learn the bias whenever a sensor
+# appears still and also re-estimate it during T-pose calibration.
+STATIONARY_ACCEL_TOL_G = 0.12
+STATIONARY_GYRO_THRESH = math.radians(6.0)
+BIAS_UPDATE_TIME_CONSTANT = 6.0
+ZERO_RATE_GYRO_THRESH = math.radians(0.35)
 
 # Map the 1-byte DEVICE_ID from each ESP32 sketch to a logical IMU name.
 IMU_ID_MAP: Dict[int, str] = {1: "IMU_1", 2: "IMU_2", 3: "IMU_3"}
@@ -62,6 +74,33 @@ IMU_ID_MAP: Dict[int, str] = {1: "IMU_1", 2: "IMU_2", 3: "IMU_3"}
 # An IMU is considered "connected" if we've received a packet within this
 # many seconds (roughly 2× the 20 Hz sample period with slack).
 IMU_STALE_TIMEOUT = 2.0
+
+# ---------------------------------------------------------------------------
+# Point-cloud skeleton relay
+# ---------------------------------------------------------------------------
+# skeleton_server.py (port 8769) accepts:  {"id": "upper_arm_r", "q": [x,y,z,w]}
+# We relay IMU_2 and IMU_3 there so the LiDAR viewer gets arm motion.
+# IMU_1 (chest) is intentionally excluded — the iPhone/ARKit stream already
+# provides chest orientation into skeleton_server via the ARKT pipeline.
+SKELETON_SERVER_URL = "ws://127.0.0.1:8769"
+
+# Coordinate frame conversion: Madgwick world (Z-up, ENU) → Three.js world (Y-up).
+# Applied in the relay so the viewer receives arm quaternions already in Y-up frame
+# and does NOT need to apply its own QCOORD correction for these sensors.
+# Composed: Rx(-90°) * Rz(+90°) maps:
+#   Madgwick Z (up)      → Three.js Y (up)
+#   arm offset [0,-1,0]  → [1,0,0] (horizontal right in T-pose)
+# scipy [x,y,z,w]: [-0.5, 0.5, 0.5, 0.5]
+QCOORD_RELAY = Rotation.from_quat([-0.5, 0.5, 0.5, 0.5])
+
+# Maps IMU name → skeleton_server sensor ID → FK joint name (for calibration lookup)
+SKELETON_RELAY_MAP: Dict[str, tuple] = {
+    "IMU_2": ("upper_arm_r", "upper_arm"),  # tricep sensor → rightShoulder worldRot
+    "IMU_3": ("forearm_r",   "forearm"),    # forearm sensor → rightElbow worldRot
+    # "IMU_1": ("chest", "chest"),          # skipped — phone handles chest via ARKit
+}
+
+_skeleton_ws = None  # live WS connection to skeleton_server, or None
 
 # ---------------------------------------------------------------------------
 # Per-mode configurations
@@ -122,6 +161,16 @@ device_quats: Dict[str, np.ndarray] = {
 device_filters: Dict[str, Madgwick] = {
     name: Madgwick(gain=0.1, frequency=20.0) for name in TARGET_NAMES
 }
+device_gyro_biases: Dict[str, np.ndarray] = {
+    name: np.zeros(3, dtype=float) for name in TARGET_NAMES
+}
+latest_accels: Dict[str, np.ndarray] = {
+    name: np.array([0.0, 0.0, 1.0], dtype=float) for name in TARGET_NAMES
+}
+latest_gyros: Dict[str, np.ndarray] = {
+    name: np.zeros(3, dtype=float) for name in TARGET_NAMES
+}
+last_fusion_time: Dict[str, float] = {name: 0.0 for name in TARGET_NAMES}
 
 connected_clients: Set = set()
 
@@ -138,18 +187,26 @@ def imu_is_live(name: str) -> bool:
 # Calibration averaging state
 calibration_collecting = False
 calibration_buffers: Dict[str, List[np.ndarray]] = {name: [] for name in TARGET_NAMES}
+calibration_gyro_buffers: Dict[str, List[np.ndarray]] = {name: [] for name in TARGET_NAMES}
 calibration_frame_count = 0
 calibration_progress = 0.0  # 0.0 → 1.0
 
 # Per-IMU axis remapping: maps each logical axis to a signed physical axis.
 # Format per IMU: [[sign, src_index], [sign, src_index], [sign, src_index]]
-# IMU_1 (chest): Arduino 101 bottom strapped to chest, USB/power port facing floor.
-#   Board top faces outward → board +X = wearer's LEFT (mirrored), so negate X.
-#   Board +Y = up, board +Z = forward. → [-X, +Y, +Z]
+#   Index 0 = Roll, Index 1 = Pitch, Index 2 = Yaw
+#
+# Physical motion reference (from T-pose, right arm extended horizontally):
+#   IMU_1 (chest): board bottom strapped to chest, USB port facing floor.
+#     Board top faces outward → board +X = wearer's LEFT (mirrored), negate X.
+#     Board +Y = up, board +Z = forward. → [-X, +Y, -Z]
+#   IMU_2 (upper arm):
+#     Roll-  = left,  Pitch+ = wrist back,  Yaw- = down
+#   IMU_3 (forearm):
+#     Roll+  = left (forward),  Pitch- = wrist back,  Yaw+ = up
 axis_remaps: Dict[str, list] = {
-    "IMU_1": [[-1, 0], [1, 1], [1, 2]],  # chest: -X, +Y, +Z
-    "IMU_2": [[1, 0], [1, 1], [1, 2]],    # upper arm: default (adjust via UI)
-    "IMU_3": [[1, 0], [1, 1], [1, 2]],    # forearm: default (adjust via UI)
+    "IMU_1": [[-1, 0], [1, 1], [-1, 2]],  # chest:     Roll=-X, Pitch=+Y, Yaw=-Z
+    "IMU_2": [[1, 1],  [1, 2], [-1, 0]],  # upper arm: Roll=+Y, Pitch=+Z, Yaw=-X
+    "IMU_3": [[1, 1],  [-1, 2], [-1, 0]], # forearm:   Roll=+Y, Pitch=-Z, Yaw=-X
 }
 
 AXIS_LABELS = {"+X": [1, 0], "-X": [-1, 0], "+Y": [1, 1], "-Y": [-1, 1], "+Z": [1, 2], "-Z": [-1, 2], "0": [0, 0]}
@@ -161,6 +218,41 @@ def apply_remap(raw: np.ndarray, remap: list) -> np.ndarray:
     for i, (sign, src) in enumerate(remap):
         out[i] = sign * raw[src]
     return out
+
+
+def compute_sample_dt(name: str, now: float) -> float:
+    """Use wall-clock packet spacing instead of assuming a perfect 20 Hz stream."""
+    prev = last_fusion_time[name]
+    last_fusion_time[name] = now
+    if prev <= 0.0:
+        return NOMINAL_SAMPLE_DT
+    return float(np.clip(now - prev, MIN_SAMPLE_DT, MAX_SAMPLE_DT))
+
+
+def imu_is_stationary(accel: np.ndarray, gyro: np.ndarray) -> bool:
+    """Detect stillness so we can learn gyro zero-rate bias safely."""
+    accel_norm = np.linalg.norm(accel)
+    gyro_norm = np.linalg.norm(gyro)
+    return abs(accel_norm - 1.0) <= STATIONARY_ACCEL_TOL_G and gyro_norm <= STATIONARY_GYRO_THRESH
+
+
+def update_gyro_bias(name: str, gyro: np.ndarray, dt: float, stationary: bool) -> None:
+    """Low-pass the zero-rate bias only while the IMU appears motionless."""
+    if not stationary:
+        return
+    alpha = 1.0 - math.exp(-dt / BIAS_UPDATE_TIME_CONSTANT)
+    device_gyro_biases[name] = (
+        (1.0 - alpha) * device_gyro_biases[name] + alpha * gyro
+    )
+
+
+def reset_imu_filter_state(name: str) -> None:
+    """Reset fusion state after remaps/mode changes so convergence restarts cleanly."""
+    device_filters[name] = Madgwick(gain=0.1, frequency=20.0)
+    device_quats[name] = np.array([1.0, 0.0, 0.0, 0.0])
+    device_gyro_biases[name] = np.zeros(3, dtype=float)
+    latest_gyros[name] = np.zeros(3, dtype=float)
+    last_fusion_time[name] = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -192,10 +284,20 @@ def process_imu_packet(data: bytes, addr) -> None:
         remap = axis_remaps[name]
         accel = apply_remap(accel_raw, remap)
         gyro = apply_remap(gyro_raw, remap)
+        latest_accels[name] = accel
+        latest_gyros[name] = gyro
+
+        now = time.perf_counter()
+        dt = compute_sample_dt(name, now)
+        stationary = imu_is_stationary(accel, gyro)
+        update_gyro_bias(name, gyro, dt, stationary)
+        gyro_corrected = gyro - device_gyro_biases[name]
+        if stationary and np.linalg.norm(gyro_corrected) < ZERO_RATE_GYRO_THRESH:
+            gyro_corrected = np.zeros(3, dtype=float)
 
         q = device_quats[name]
         device_quats[name] = device_filters[name].updateIMU(
-            q, gyr=gyro, acc=accel
+            q, gyr=gyro_corrected, acc=accel, dt=dt
         )
         last_packet_time[name] = time.time()
     except Exception as e:
@@ -237,6 +339,7 @@ def start_calibration():
     calibration_progress = 0.0
     for name in TARGET_NAMES:
         calibration_buffers[name] = []
+        calibration_gyro_buffers[name] = []
     print("[CAL] Started collecting calibration frames...")
 
 
@@ -256,6 +359,7 @@ def collect_calibration_sample():
         # Convert to scipy convention [x, y, z, w]
         q_scipy = np.array([q[1], q[2], q[3], q[0]])
         calibration_buffers[imu_name].append(q_scipy)
+        calibration_gyro_buffers[imu_name].append(latest_gyros[imu_name].copy())
 
     calibration_frame_count += 1
     calibration_progress = min(1.0, calibration_frame_count / CALIBRATION_FRAMES)
@@ -267,7 +371,12 @@ def collect_calibration_sample():
         for imu_name, joint_name in imu_joint_map.items():
             avg_q = average_quaternions(calibration_buffers[imu_name])
             cal_quats[joint_name] = avg_q
+            if calibration_gyro_buffers[imu_name]:
+                device_gyro_biases[imu_name] = np.mean(
+                    np.array(calibration_gyro_buffers[imu_name]), axis=0
+                )
             print(f"[CAL] {imu_name} ({joint_name}): avg_q = {avg_q}")
+            print(f"[CAL] {imu_name} gyro bias = {device_gyro_biases[imu_name]}")
 
         fk_engine.set_calibration(cal_quats)
         calibration_captured = True
@@ -400,6 +509,8 @@ def switch_mode(new_mode: str):
     current_mode = new_mode
     mode_cfg = MODE_CONFIGS[new_mode]
     fk_engine = ForwardKinematics(mode_cfg["create_config"](), smooth_alpha=0.3)
+    for name in TARGET_NAMES:
+        reset_imu_filter_state(name)
     calibration_captured = False
     print(f"[MODE] Switched to {new_mode.upper()} mode (calibration reset)")
 
@@ -480,8 +591,7 @@ def handle_remap(msg: str):
             new_remap.append(AXIS_LABELS[a])
         axis_remaps[imu_name] = new_remap
         # Reset Madgwick filter so it re-converges with new axes
-        device_filters[imu_name] = Madgwick(gain=0.1, frequency=20.0)
-        device_quats[imu_name] = np.array([1.0, 0.0, 0.0, 0.0])
+        reset_imu_filter_state(imu_name)
         # Invalidate calibration since axes changed
         global calibration_captured
         calibration_captured = False
@@ -535,6 +645,26 @@ def get_axis_config_dict() -> Dict[str, dict]:
     }
 
 
+async def skeleton_relay_loop():
+    """Maintain a persistent WS connection to skeleton_server:8769.
+    Reconnects automatically. The broadcast_loop sends quaternions each tick
+    by writing to _skeleton_ws whenever it is not None.
+    """
+    global _skeleton_ws
+    while True:
+        try:
+            async with websockets.connect(SKELETON_SERVER_URL, max_size=64 * 1024) as ws:
+                print(f"[RELAY] Connected to skeleton_server at {SKELETON_SERVER_URL}")
+                _skeleton_ws = ws
+                await ws.wait_closed()
+                print("[RELAY] skeleton_server connection closed")
+        except Exception as e:
+            print(f"[RELAY] skeleton_server unavailable ({e}) — retry in 2s")
+        finally:
+            _skeleton_ws = None
+        await asyncio.sleep(2.0)
+
+
 async def broadcast_loop(mock: bool, fps: int = 20):
     """Compute and broadcast frames at a fixed rate."""
     interval = 1.0 / fps
@@ -562,16 +692,48 @@ async def broadcast_loop(mock: bool, fps: int = 20):
                 *(ws.send(payload) for ws in connected_clients),
                 return_exceptions=True,
             )
+
+        # ── Relay arm quaternions to skeleton_server (point-cloud pipeline) ──
+        # Madgwick gives [w,x,y,z]; skeleton_server expects [x,y,z,w].
+        # Apply T-pose calibration offset if available so the viewer sees a
+        # rest-pose-relative rotation rather than a raw boot-frame quaternion.
+        if _skeleton_ws is not None:
+            cal = fk_engine.calibration_quats  # dict of joint_name→[x,y,z,w] or None
+            for imu_name, (sensor_id, fk_joint) in SKELETON_RELAY_MAP.items():
+                q_wxyz = device_quats[imu_name]  # Madgwick [w, x, y, z]
+                q_scipy = np.array([q_wxyz[1], q_wxyz[2], q_wxyz[3], q_wxyz[0]])  # → [x,y,z,w]
+
+                if cal is not None and fk_joint in cal:
+                    # cal[fk_joint] is already inv(q_tpose) as a Rotation object.
+                    # q_rel = inv(q_tpose) * q_live — rotation relative to T-pose frame.
+                    q_calibrated = cal[fk_joint] * Rotation.from_quat(q_scipy)
+                else:
+                    q_calibrated = Rotation.from_quat(q_scipy)
+
+                # Apply Z-up (Madgwick) → Y-up (Three.js) frame conversion here
+                # so the viewer receives arm quaternions already in the Three.js world
+                # frame and skips its own QCOORD correction for these sensors.
+                q_yup = QCOORD_RELAY * q_calibrated
+                q_xyzw = q_yup.as_quat().tolist()
+
+                try:
+                    await _skeleton_ws.send(json.dumps({"id": sensor_id, "q": q_xyzw}))
+                except Exception:
+                    pass  # relay loop will reconnect
+
         await asyncio.sleep(interval)
 
 
 async def run(port: int, udp_port: int, mock: bool):
     print(f"[SERVER] Starting on ws://localhost:{port}")
     print(f"[SERVER] Mode: {'MOCK' if mock else 'UDP LIVE'}")
-    print(f"[SERVER] Set VITE_WS_URL=ws://localhost:{port} in the frontend .env")
+    print(f"[SERVER] UDP ingest: :{udp_port}  (ESP32 → Madgwick → quaternions)")
+    print(f"[SERVER] Skeleton relay: → {SKELETON_SERVER_URL}  (upper_arm_r, forearm_r)")
+    print(f"[SERVER] Chest sensor omitted — phone ARKit handles chest via :8765 bridge")
 
     tasks = [
         asyncio.create_task(broadcast_loop(mock)),
+        asyncio.create_task(skeleton_relay_loop()),  # forward arm quats to point-cloud pipeline
     ]
 
     if not mock:
@@ -586,7 +748,8 @@ async def run(port: int, udp_port: int, mock: bool):
 # ---------------------------------------------------------------------------
 def main():
     parser = argparse.ArgumentParser(description="IronForm IMU → WebSocket server")
-    parser.add_argument("--port", type=int, default=8765, help="WebSocket port")
+    parser.add_argument("--port", type=int, default=8770,
+                        help="WebSocket port for the frontend (avoid 8765=ARKit bridge, 8767=skeleton out, 8769=ESP sensor in)")
     parser.add_argument("--udp-port", type=int, default=DEFAULT_UDP_PORT,
                         help="UDP port for ESP32 IMU ingest")
     parser.add_argument("--mock", action="store_true", help="Use synthetic data instead of live UDP")
