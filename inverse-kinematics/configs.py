@@ -52,7 +52,13 @@ def create_arm_config() -> KinematicConfig:
             parent="shoulder",
             bone_length=0.30,  # Shoulder to elbow
             has_sensor=True,  # IMU_2 — upper arm sensor
-            rest_direction=[1.0, 0.0, 0.0]  # Horizontal right (T-pose)
+            rest_direction=[1.0, 0.0, 0.0],  # Horizontal right (T-pose)
+            axis_config=JointAxisConfig(
+                twist_axis=[1.0, 0.0, 0.0],    # Humerus long axis
+                flexion_axis=[0.0, 0.0, 1.0],  # Useful for decomposition readout
+                is_hinge=False,
+                constraint_strength=1.0,
+            ),
         ),
         "forearm": JointConfig(
             name="forearm",
@@ -133,7 +139,13 @@ def create_full_body_config() -> KinematicConfig:
             name="upper_arm_l",
             parent="shoulder_l",
             bone_length=0.30,
-            has_sensor=True  # Left upper arm sensor
+            has_sensor=True,  # Left upper arm sensor
+            axis_config=JointAxisConfig(
+                twist_axis=[1.0, 0.0, 0.0],
+                flexion_axis=[0.0, 0.0, 1.0],
+                is_hinge=False,
+                constraint_strength=1.0,
+            ),
         ),
         "forearm_l": JointConfig(
             name="forearm_l",
@@ -153,7 +165,13 @@ def create_full_body_config() -> KinematicConfig:
             name="upper_arm_r",
             parent="shoulder_r",
             bone_length=0.30,
-            has_sensor=True  # Right upper arm sensor
+            has_sensor=True,  # Right upper arm sensor
+            axis_config=JointAxisConfig(
+                twist_axis=[1.0, 0.0, 0.0],
+                flexion_axis=[0.0, 0.0, 1.0],
+                is_hinge=False,
+                constraint_strength=1.0,
+            ),
         ),
         "forearm_r": JointConfig(
             name="forearm_r",
