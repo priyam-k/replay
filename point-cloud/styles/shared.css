@@ -10,8 +10,11 @@ html { scroll-behavior: smooth; }
 
 body {
   background-color: #f5f2f1;
-  background-image: radial-gradient(#d4c8c6 0.5px, transparent 0.5px);
-  background-size: 16px 16px;
+  background-image:
+    conic-gradient(at 0% 100%, #f5f2f1 .25turn, #e8e3e0 0 .5turn, #f5f2f1 0 .75turn, #e8e3e0 0),
+    conic-gradient(at 0% 100%, #f5f2f1 .25turn, #e8e3e0 0 .5turn, #f5f2f1 0 .75turn, #e8e3e0 0);
+  background-position: -16px -16px, 0 0;
+  background-size: 32px 32px;
   color: #1f1a19;
   font-family: "Inter", sans-serif;
   transition: background-color 0.2s, color 0.2s;
@@ -201,7 +204,11 @@ body {
 
 html.dark body {
   background-color: #1c1917;
-  background-image: radial-gradient(#2e2926 0.5px, transparent 0.5px);
+  background-image:
+    conic-gradient(at 0% 100%, #1c1917 .25turn, #252220 0 .5turn, #1c1917 0 .75turn, #252220 0),
+    conic-gradient(at 0% 100%, #1c1917 .25turn, #252220 0 .5turn, #1c1917 0 .75turn, #252220 0);
+  background-position: -16px -16px, 0 0;
+  background-size: 32px 32px;
   color: #ede8e6;
 }
 
