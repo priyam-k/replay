@@ -1,4 +1,4 @@
-# IronForm
+# Replay
 
 Real-time wearable motion capture. An iPhone + 3 ESP32 IMU nodes stream pose data to a Mac, which runs forward kinematics and renders a live 3D skeleton overlaid on an ARKit point cloud. Sessions can be recorded and replayed frame-by-frame.
 
