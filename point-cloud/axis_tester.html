@@ -1,0 +1,1109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YPR Joint Axis Tester</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    html, body {
+      width: 100%; height: 100%;
+      background: #0a0e1a;
+      color: #d0daf0;
+      font-family: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      overflow-x: hidden;
+    }
+
+    header {
+      padding: 16px 24px;
+      background: rgba(10, 14, 30, 0.95);
+      border-bottom: 1px solid rgba(94, 194, 240, 0.3);
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    header h1 {
+      font-size: 16px;
+      letter-spacing: 2px;
+      color: #5ec2f0;
+      text-transform: uppercase;
+    }
+
+    .connection-status {
+      font-size: 11px;
+      padding: 3px 10px;
+      border-radius: 20px;
+      border: 1px solid;
+    }
+    .connection-status.connected {
+      color: #56d684;
+      border-color: rgba(86, 214, 132, 0.5);
+      background: rgba(86, 214, 132, 0.1);
+    }
+    .connection-status.disconnected {
+      color: #d67878;
+      border-color: rgba(214, 120, 120, 0.5);
+      background: rgba(214, 120, 120, 0.1);
+    }
+
+    .instructions {
+      margin-left: auto;
+      font-size: 10px;
+      color: #5a6a8a;
+      max-width: 500px;
+      text-align: right;
+    }
+
+    .container {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      padding: 16px;
+      justify-content: center;
+    }
+
+    .sensor-card {
+      background: rgba(15, 20, 40, 0.95);
+      border: 1px solid rgba(94, 194, 240, 0.25);
+      border-radius: 12px;
+      padding: 16px;
+      width: 420px;
+      flex-shrink: 0;
+    }
+
+    .sensor-card h2 {
+      font-size: 13px;
+      color: #5ec2f0;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sensor-card h2 .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: #3a4d6b;
+      display: inline-block;
+    }
+    .sensor-card h2 .dot.live { background: #56d684; box-shadow: 0 0 6px #56d684; }
+
+    .canvas-row {
+      display: flex;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .cube-canvas {
+      width: 180px;
+      height: 180px;
+      border-radius: 8px;
+      border: 1px solid rgba(94, 194, 240, 0.15);
+      background: #070a14;
+    }
+
+    .euler-display {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    .euler-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: rgba(20, 28, 50, 0.8);
+      border: 1px solid rgba(94, 194, 240, 0.1);
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    .euler-row.active-highlight {
+      border-color: rgba(94, 194, 240, 0.4);
+      background: rgba(30, 50, 90, 0.6);
+    }
+
+    .euler-label {
+      font-size: 11px;
+      width: 42px;
+      font-weight: 600;
+      letter-spacing: 1px;
+    }
+
+    .euler-label.roll  { color: #f05a5a; }
+    .euler-label.pitch { color: #5af07a; }
+    .euler-label.yaw   { color: #5a8ef0; }
+
+    .euler-value {
+      font-size: 15px;
+      font-weight: 700;
+      min-width: 70px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .euler-bar-wrap {
+      flex: 1;
+      height: 6px;
+      background: rgba(40, 55, 90, 0.5);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+
+    .euler-bar {
+      height: 100%;
+      border-radius: 3px;
+      transition: width 0.08s;
+    }
+
+    .euler-bar.roll  { background: #f05a5a; }
+    .euler-bar.pitch { background: #5af07a; }
+    .euler-bar.yaw   { background: #5a8ef0; }
+
+    /* Toggle buttons */
+    .axis-toggles {
+      display: flex;
+      gap: 6px;
+      margin-top: 10px;
+      justify-content: center;
+    }
+
+    .axis-toggle {
+      font-family: inherit;
+      font-size: 10px;
+      letter-spacing: 1px;
+      padding: 5px 14px;
+      border-radius: 5px;
+      border: 1px solid;
+      cursor: pointer;
+      text-transform: uppercase;
+      transition: all 0.2s;
+      font-weight: 600;
+    }
+
+    .axis-toggle.roll {
+      color: #f05a5a;
+      border-color: rgba(240, 90, 90, 0.4);
+      background: rgba(240, 90, 90, 0.1);
+    }
+    .axis-toggle.roll.off {
+      color: #5a3030;
+      border-color: rgba(90, 48, 48, 0.3);
+      background: transparent;
+    }
+
+    .axis-toggle.pitch {
+      color: #5af07a;
+      border-color: rgba(90, 240, 122, 0.4);
+      background: rgba(90, 240, 122, 0.1);
+    }
+    .axis-toggle.pitch.off {
+      color: #305a3a;
+      border-color: rgba(48, 90, 58, 0.3);
+      background: transparent;
+    }
+
+    .axis-toggle.yaw {
+      color: #5a8ef0;
+      border-color: rgba(90, 142, 240, 0.4);
+      background: rgba(90, 142, 240, 0.1);
+    }
+    .axis-toggle.yaw.off {
+      color: #30405a;
+      border-color: rgba(48, 64, 90, 0.3);
+      background: transparent;
+    }
+
+    .axis-toggle.solo {
+      color: #0a0e1a;
+      font-weight: 700;
+    }
+    .axis-toggle.solo.roll  { background: #f05a5a; border-color: #f05a5a; }
+    .axis-toggle.solo.pitch { background: #5af07a; border-color: #5af07a; }
+    .axis-toggle.solo.yaw   { background: #5a8ef0; border-color: #5a8ef0; }
+
+    .solo-btn {
+      font-family: inherit;
+      font-size: 9px;
+      letter-spacing: 0.5px;
+      padding: 4px 10px;
+      border-radius: 4px;
+      border: 1px solid rgba(94, 194, 240, 0.3);
+      background: rgba(94, 194, 240, 0.1);
+      color: #5ec2f0;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .solo-btn:hover { background: rgba(94, 194, 240, 0.25); }
+    .solo-btn.active {
+      background: #5ec2f0;
+      color: #0a0e1a;
+      font-weight: 700;
+    }
+
+    /* Movement description */
+    .movement-desc {
+      margin-top: 10px;
+      padding: 8px 10px;
+      font-size: 11px;
+      color: #8aa0c8;
+      background: rgba(20, 28, 50, 0.5);
+      border-radius: 6px;
+      border: 1px solid rgba(94, 194, 240, 0.08);
+      line-height: 1.5;
+    }
+    .movement-desc .highlight {
+      color: #5ec2f0;
+      font-weight: 600;
+    }
+
+    /* Zero / Freeze buttons row */
+    .action-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .freeze-btn, .zero-btn {
+      font-family: inherit;
+      font-size: 10px;
+      padding: 5px 14px;
+      border-radius: 5px;
+      border: 1px solid;
+      cursor: pointer;
+      letter-spacing: 0.5px;
+      transition: all 0.2s;
+    }
+    .freeze-btn {
+      border-color: rgba(240, 180, 60, 0.4);
+      background: rgba(240, 180, 60, 0.1);
+      color: #f0b43c;
+    }
+    .freeze-btn:hover { background: rgba(240, 180, 60, 0.25); }
+    .freeze-btn.frozen {
+      background: #f0b43c;
+      color: #0a0e1a;
+      font-weight: 700;
+    }
+    .zero-btn {
+      border-color: rgba(180, 120, 255, 0.4);
+      background: rgba(180, 120, 255, 0.1);
+      color: #b478ff;
+    }
+    .zero-btn:hover { background: rgba(180, 120, 255, 0.25); }
+    .zero-btn.zeroed {
+      background: #b478ff;
+      color: #0a0e1a;
+      font-weight: 700;
+    }
+    .action-info {
+      font-size: 10px;
+      color: #5a6a8a;
+    }
+    .zero-indicator {
+      display: none;
+      font-size: 10px;
+      color: #b478ff;
+      padding: 3px 8px;
+      border-radius: 4px;
+      background: rgba(180, 120, 255, 0.1);
+      border: 1px solid rgba(180, 120, 255, 0.2);
+    }
+    .zero-indicator.visible { display: inline-block; }
+
+    /* Global zero button in header */
+    .zero-all-btn {
+      font-family: inherit;
+      font-size: 11px;
+      padding: 4px 14px;
+      border-radius: 5px;
+      border: 1px solid rgba(180, 120, 255, 0.5);
+      background: rgba(180, 120, 255, 0.15);
+      color: #b478ff;
+      cursor: pointer;
+      letter-spacing: 1px;
+      font-weight: 600;
+      transition: all 0.2s;
+      text-transform: uppercase;
+    }
+    .zero-all-btn:hover { background: rgba(180, 120, 255, 0.3); }
+    .zero-all-btn.zeroed {
+      background: #b478ff;
+      color: #0a0e1a;
+      font-weight: 700;
+    }
+    .freeze-info {
+      font-size: 10px;
+      color: #5a6a8a;
+    }
+
+    /* Delta mode */
+    .delta-display {
+      margin-top: 6px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: rgba(240, 180, 60, 0.08);
+      border: 1px solid rgba(240, 180, 60, 0.2);
+      font-size: 11px;
+      display: none;
+    }
+    .delta-display.visible { display: block; }
+    .delta-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 2px 0;
+    }
+    .delta-label { width: 42px; font-weight: 600; font-size: 10px; }
+    .delta-value { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .delta-value.big { font-size: 16px; color: #f0b43c; text-shadow: 0 0 8px rgba(240, 180, 60, 0.5); }
+
+    /* Remap panel */
+    .remap-panel {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(15, 25, 50, 0.8);
+      border: 1px solid rgba(120, 180, 255, 0.2);
+    }
+    .remap-title {
+      font-size: 10px;
+      letter-spacing: 1.5px;
+      color: #6a9fd8;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .remap-title .crosstalk-warn {
+      color: #f0a030;
+      font-weight: 700;
+      font-size: 11px;
+      display: none;
+    }
+    .remap-title .crosstalk-warn.visible { display: inline; }
+    .remap-grid {
+      display: grid;
+      grid-template-columns: 55px 1fr;
+      gap: 5px 10px;
+      align-items: center;
+    }
+    .remap-grid label {
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .remap-grid label.roll  { color: #f05a5a; }
+    .remap-grid label.pitch { color: #5af07a; }
+    .remap-grid label.yaw   { color: #5a8ef0; }
+    .remap-grid select {
+      background: #0d1524;
+      color: #d8e6ff;
+      border: 1px solid rgba(120, 154, 214, 0.3);
+      border-radius: 4px;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .remap-grid select:focus { outline: 1px solid #6a9fd8; }
+    .remap-hint {
+      margin-top: 6px;
+      font-size: 9px;
+      color: #3a5070;
+      line-height: 1.4;
+    }
+    .crosstalk-meter {
+      margin-top: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: rgba(20, 28, 50, 0.6);
+      border: 1px solid rgba(120, 180, 255, 0.1);
+      font-size: 10px;
+    }
+    .crosstalk-meter .ct-label {
+      color: #6a9fd8;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+    .ct-bar-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 2px 0;
+    }
+    .ct-bar-row .ct-axis {
+      width: 38px;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .ct-bar-wrap {
+      flex: 1;
+      height: 8px;
+      background: rgba(40, 55, 90, 0.4);
+      border-radius: 4px;
+      overflow: hidden;
+      position: relative;
+    }
+    .ct-bar {
+      height: 100%;
+      border-radius: 4px;
+      transition: width 0.15s;
+      min-width: 2px;
+    }
+    .ct-bar.roll  { background: #f05a5a; }
+    .ct-bar.pitch { background: #5af07a; }
+    .ct-bar.yaw   { background: #5a8ef0; }
+    .ct-pct {
+      font-size: 10px;
+      min-width: 36px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      color: #6a8ab0;
+    }
+    .ct-verdict {
+      margin-top: 4px;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .ct-verdict.good { color: #56d684; }
+    .ct-verdict.bad  { color: #f0a030; }
+
+    /* Footer */
+    footer {
+      padding: 12px 24px;
+      text-align: center;
+      font-size: 10px;
+      color: #3a4a6a;
+      border-top: 1px solid rgba(94, 194, 240, 0.1);
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>⚡ YPR Axis Tester</h1>
+  <span id="skel-status" class="connection-status disconnected">SKEL ✗</span>
+  <span id="imu-status"  class="connection-status disconnected">IMU ✗</span>
+  <button class="zero-all-btn" id="zero-all-btn" onclick="window._zeroAll()">⊙ ZERO T-POSE</button>
+  <div class="instructions">
+    Hold T-pose and hit <strong>ZERO T-POSE</strong> — all angles reset to 0. Then move one joint to see which axis drives it.
+  </div>
+</header>
+
+<div class="container" id="cards"></div>
+
+<footer>
+  Connects to skeleton_server :8767 (chest quat from phone) and IMU backend :8770 (arm IMU Euler angles).
+  Move one joint at a time and watch which axis changes.
+</footer>
+
+<script type="importmap">
+  { "imports": {
+    "three": "https://unpkg.com/three@0.152.2/build/three.module.js"
+  }}
+</script>
+<script type="module">
+  import * as THREE from 'three';
+
+  // ── Sensors we care about ──────────────────────────────────────────────
+  // Known physical motions from T-pose diagnostic (right arm extended):
+  const KNOWN_MOTIONS = {
+    'chest':       { roll: null, pitch: null, yaw: null },
+    'upper_arm_r': { roll: '− = left',       pitch: '+ = wrist back', yaw: '− = down' },
+    'forearm_r':   { roll: '+ = left (fwd)',  pitch: '− = wrist back', yaw: '+ = up' },
+  };
+
+  const SENSORS = [
+    { id: 'chest',       label: 'CHEST (Phone / IMU_1)',   source: 'both',  imuName: 'IMU_1' },
+    { id: 'upper_arm_r', label: 'UPPER ARM (IMU_2)',       source: 'skel',  imuName: 'IMU_2' },
+    { id: 'forearm_r',   label: 'FOREARM (IMU_3)',         source: 'skel',  imuName: 'IMU_3' },
+  ];
+
+  const AXIS_OPTIONS = ['+X', '-X', '+Y', '-Y', '+Z', '-Z'];
+
+  // Coordinate correction: CMMotionManager (Z-up) → Three.js (Y-up)
+  // Only applied to phone (chest) sensor
+  const QCOORD = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
+  const BACKEND_SENSORS = new Set(['upper_arm_r', 'forearm_r', 'upper_arm_l', 'forearm_l']);
+
+  // ── State per sensor ───────────────────────────────────────────────────
+  const state = {};
+  for (const s of SENSORS) {
+    state[s.id] = {
+      quat: new THREE.Quaternion(),
+      rawQuat: new THREE.Quaternion(),  // before zero offset
+      euler: { roll: 0, pitch: 0, yaw: 0 },
+      imuEuler: null,         // from IMU backend directly
+      axes: { roll: true, pitch: true, yaw: true },
+      frozen: false,
+      frozenEuler: null,
+      live: false,
+      zeroQuat: null,         // inverse of T-pose quaternion
+      remap: ['+X', '+Y', '+Z'],  // current backend remap [roll, pitch, yaw]
+      crosstalk: { roll: 0, pitch: 0, yaw: 0 },  // running RMS of each axis delta
+      ctHistory: [],  // last N delta snapshots for crosstalk calc
+    };
+  }
+
+  // ── Build cards ────────────────────────────────────────────────────────
+  const cardsEl = document.getElementById('cards');
+  const canvases = {};
+  const elements = {};
+
+  for (const sensor of SENSORS) {
+    const card = document.createElement('div');
+    card.className = 'sensor-card';
+    card.innerHTML = `
+      <h2><span class="dot" id="dot-${sensor.id}"></span>${sensor.label}</h2>
+      <div class="canvas-row">
+        <canvas class="cube-canvas" id="canvas-${sensor.id}" width="360" height="360"></canvas>
+        <div class="euler-display">
+          ${['roll', 'pitch', 'yaw'].map(axis => `
+            <div class="euler-row" id="row-${sensor.id}-${axis}">
+              <span class="euler-label ${axis}">${axis.toUpperCase()}</span>
+              <span class="euler-value" id="val-${sensor.id}-${axis}">0.0°</span>
+              <div class="euler-bar-wrap">
+                <div class="euler-bar ${axis}" id="bar-${sensor.id}-${axis}" style="width:50%"></div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+      <div class="axis-toggles">
+        ${['roll', 'pitch', 'yaw'].map(axis => `
+          <button class="axis-toggle ${axis}" id="tog-${sensor.id}-${axis}"
+                  onclick="window._toggleAxis('${sensor.id}','${axis}')">
+            ${axis.toUpperCase()} ✓
+          </button>
+        `).join('')}
+        <button class="solo-btn" id="solo-roll-${sensor.id}"
+                onclick="window._soloAxis('${sensor.id}','roll')">SOLO R</button>
+        <button class="solo-btn" id="solo-pitch-${sensor.id}"
+                onclick="window._soloAxis('${sensor.id}','pitch')">SOLO P</button>
+        <button class="solo-btn" id="solo-yaw-${sensor.id}"
+                onclick="window._soloAxis('${sensor.id}','yaw')">SOLO Y</button>
+      </div>
+      ${(() => {
+        const m = KNOWN_MOTIONS[sensor.id];
+        if (!m || (!m.roll && !m.pitch && !m.yaw)) return '';
+        return `<div class="movement-desc" style="margin-top:8px">
+          <strong style="color:#5ec2f0;font-size:10px;letter-spacing:1px">KNOWN MOTION MAP</strong><br>
+          ${m.roll  ? `<span class="highlight" style="color:#f05a5a">ROLL</span> ${m.roll} · ` : ''}
+          ${m.pitch ? `<span class="highlight" style="color:#5af07a">PITCH</span> ${m.pitch} · ` : ''}
+          ${m.yaw   ? `<span class="highlight" style="color:#5a8ef0">YAW</span> ${m.yaw}` : ''}
+        </div>`;
+      })()}
+      <div class="action-row">
+        <button class="zero-btn" id="zero-${sensor.id}"
+                onclick="window._zeroSensor('${sensor.id}')">⊙ ZERO</button>
+        <button class="freeze-btn" id="freeze-${sensor.id}"
+                onclick="window._toggleFreeze('${sensor.id}')">⏸ FREEZE</button>
+        <span class="zero-indicator" id="zeroed-${sensor.id}">ZEROED</span>
+        <span class="action-info">Zero = set T-pose reference</span>
+      </div>
+      <div class="delta-display" id="delta-${sensor.id}">
+        ${['roll', 'pitch', 'yaw'].map(axis => `
+          <div class="delta-row">
+            <span class="delta-label ${axis}">Δ${axis[0].toUpperCase()}</span>
+            <span class="delta-value" id="dval-${sensor.id}-${axis}">0.0°</span>
+          </div>
+        `).join('')}
+        <div class="movement-desc" id="desc-${sensor.id}"></div>
+      </div>
+      <div class="remap-panel">
+        <div class="remap-title">
+          AXIS REMAP → Backend
+          <span class="crosstalk-warn" id="ct-warn-${sensor.id}">⚠ CROSSTALK</span>
+        </div>
+        <div class="remap-grid">
+          ${['roll', 'pitch', 'yaw'].map((axis, i) => `
+            <label class="${axis}">${axis.toUpperCase()}</label>
+            <select id="remap-${sensor.id}-${i}" onchange="window._sendRemap('${sensor.id}')">
+              ${AXIS_OPTIONS.map(opt => `<option value="${opt}">${opt}</option>`).join('')}
+            </select>
+          `).join('')}
+        </div>
+        <div class="remap-hint">Changes the backend axis mapping live. Pick the physical axis each logical axis reads from.</div>
+        <div class="crosstalk-meter" id="ct-meter-${sensor.id}">
+          <div class="ct-label">AXIS ISOLATION (move one joint)</div>
+          ${['roll', 'pitch', 'yaw'].map(axis => `
+            <div class="ct-bar-row">
+              <span class="ct-axis" style="color: var(--ct-${axis})">${axis[0].toUpperCase()}</span>
+              <div class="ct-bar-wrap">
+                <div class="ct-bar ${axis}" id="ctbar-${sensor.id}-${axis}" style="width:0%"></div>
+              </div>
+              <span class="ct-pct" id="ctpct-${sensor.id}-${axis}">0%</span>
+            </div>
+          `).join('')}
+          <div class="ct-verdict" id="ct-verdict-${sensor.id}">Move a joint to measure isolation</div>
+        </div>
+      </div>
+    `;
+    cardsEl.appendChild(card);
+
+    elements[sensor.id] = {
+      dot: document.getElementById(`dot-${sensor.id}`),
+      canvas: document.getElementById(`canvas-${sensor.id}`),
+      freeze: document.getElementById(`freeze-${sensor.id}`),
+      delta: document.getElementById(`delta-${sensor.id}`),
+      desc: document.getElementById(`desc-${sensor.id}`),
+      zeroBtn: document.getElementById(`zero-${sensor.id}`),
+      zeroIndicator: document.getElementById(`zeroed-${sensor.id}`),
+    };
+  }
+
+  // ── Toggle / Solo handlers ─────────────────────────────────────────────
+  window._toggleAxis = (sensorId, axis) => {
+    const s = state[sensorId];
+    s.axes[axis] = !s.axes[axis];
+    updateToggleUI(sensorId);
+  };
+
+  window._soloAxis = (sensorId, axis) => {
+    const s = state[sensorId];
+    const allOff = !s.axes.roll && !s.axes.pitch && !s.axes.yaw;
+    const onlySoloed = s.axes[axis] && Object.entries(s.axes).filter(([,v]) => v).length === 1;
+
+    if (onlySoloed || allOff) {
+      // Un-solo: turn all back on
+      s.axes.roll = true; s.axes.pitch = true; s.axes.yaw = true;
+    } else {
+      // Solo: only this axis
+      s.axes.roll = axis === 'roll';
+      s.axes.pitch = axis === 'pitch';
+      s.axes.yaw = axis === 'yaw';
+    }
+    updateToggleUI(sensorId);
+  };
+
+  window._toggleFreeze = (sensorId) => {
+    const s = state[sensorId];
+    s.frozen = !s.frozen;
+    if (s.frozen) {
+      s.frozenEuler = { ...s.euler };
+      elements[sensorId].freeze.textContent = '▶ UNFREEZE';
+      elements[sensorId].freeze.classList.add('frozen');
+      elements[sensorId].delta.classList.add('visible');
+    } else {
+      s.frozenEuler = null;
+      elements[sensorId].freeze.textContent = '⏸ FREEZE';
+      elements[sensorId].freeze.classList.remove('frozen');
+      elements[sensorId].delta.classList.remove('visible');
+    }
+  };
+
+  // ── Zero (T-pose calibration) ──────────────────────────────────────────
+  window._zeroSensor = (sensorId) => {
+    const s = state[sensorId];
+    if (s.zeroQuat) {
+      // Un-zero
+      s.zeroQuat = null;
+      elements[sensorId].zeroBtn.textContent = '⊙ ZERO';
+      elements[sensorId].zeroBtn.classList.remove('zeroed');
+      elements[sensorId].zeroIndicator.classList.remove('visible');
+    } else {
+      // Capture current raw quat as T-pose reference (store its inverse)
+      s.zeroQuat = s.rawQuat.clone().invert();
+      elements[sensorId].zeroBtn.textContent = '✗ UNZERO';
+      elements[sensorId].zeroBtn.classList.add('zeroed');
+      elements[sensorId].zeroIndicator.classList.add('visible');
+    }
+  };
+
+  window._zeroAll = () => {
+    const anyZeroed = SENSORS.some(s => state[s.id].zeroQuat !== null);
+    const btn = document.getElementById('zero-all-btn');
+    for (const sensor of SENSORS) {
+      const s = state[sensor.id];
+      if (anyZeroed) {
+        // Un-zero all
+        s.zeroQuat = null;
+        elements[sensor.id].zeroBtn.textContent = '⊙ ZERO';
+        elements[sensor.id].zeroBtn.classList.remove('zeroed');
+        elements[sensor.id].zeroIndicator.classList.remove('visible');
+      } else {
+        // Zero all
+        s.zeroQuat = s.rawQuat.clone().invert();
+        elements[sensor.id].zeroBtn.textContent = '✗ UNZERO';
+        elements[sensor.id].zeroBtn.classList.add('zeroed');
+        elements[sensor.id].zeroIndicator.classList.add('visible');
+      }
+    }
+    if (anyZeroed) {
+      btn.textContent = '⊙ ZERO T-POSE';
+      btn.classList.remove('zeroed');
+    } else {
+      btn.textContent = '✗ UNZERO ALL';
+      btn.classList.add('zeroed');
+    }
+  };
+
+  // ── Axis remap controls ────────────────────────────────────────────────
+  window._sendRemap = (sensorId) => {
+    const sensor = SENSORS.find(s => s.id === sensorId);
+    if (!sensor || !imuWs || imuWs.readyState !== WebSocket.OPEN) return;
+    const r = document.getElementById(`remap-${sensorId}-0`).value;
+    const p = document.getElementById(`remap-${sensorId}-1`).value;
+    const y = document.getElementById(`remap-${sensorId}-2`).value;
+    const cmd = `remap:${sensor.imuName}:${r},${p},${y}`;
+    imuWs.send(cmd);
+    state[sensorId].remap = [r, p, y];
+    // Reset crosstalk tracking
+    state[sensorId].ctHistory = [];
+    state[sensorId].crosstalk = { roll: 0, pitch: 0, yaw: 0 };
+    // Also reset zero since axes changed
+    if (state[sensorId].zeroQuat) {
+      window._zeroSensor(sensorId);
+    }
+    console.log(`[REMAP] Sent: ${cmd}`);
+  };
+
+  function syncRemapDropdowns(sensorId, remapArr) {
+    // remapArr = ['+Y', '+Z', '-X'] from backend
+    if (!remapArr || remapArr.length !== 3) return;
+    state[sensorId].remap = [...remapArr];
+    for (let i = 0; i < 3; i++) {
+      const sel = document.getElementById(`remap-${sensorId}-${i}`);
+      if (sel) sel.value = remapArr[i];
+    }
+  }
+
+  // Crosstalk detection: track how much each axis changes relative to total movement
+  const CT_HISTORY_LEN = 30;  // ~1.5s at 20Hz
+  let _prevEuler = {};
+
+  function updateCrosstalk(sensorId) {
+    const s = state[sensorId];
+    const prev = _prevEuler[sensorId];
+    if (!prev) { _prevEuler[sensorId] = { ...s.euler }; return; }
+
+    const dr = Math.abs(s.euler.roll - prev.roll);
+    const dp = Math.abs(s.euler.pitch - prev.pitch);
+    const dy = Math.abs(s.euler.yaw - prev.yaw);
+    const total = dr + dp + dy;
+    _prevEuler[sensorId] = { ...s.euler };
+
+    if (total < 1.0) return; // too little movement to judge
+
+    s.ctHistory.push({ roll: dr / total, pitch: dp / total, yaw: dy / total });
+    if (s.ctHistory.length > CT_HISTORY_LEN) s.ctHistory.shift();
+
+    // Average over history
+    const avg = { roll: 0, pitch: 0, yaw: 0 };
+    for (const h of s.ctHistory) {
+      avg.roll += h.roll; avg.pitch += h.pitch; avg.yaw += h.yaw;
+    }
+    const n = s.ctHistory.length;
+    avg.roll /= n; avg.pitch /= n; avg.yaw /= n;
+    s.crosstalk = avg;
+
+    // Update bars
+    for (const axis of ['roll', 'pitch', 'yaw']) {
+      const pct = Math.round(avg[axis] * 100);
+      const barEl = document.getElementById(`ctbar-${sensorId}-${axis}`);
+      const pctEl = document.getElementById(`ctpct-${sensorId}-${axis}`);
+      if (barEl) barEl.style.width = `${pct}%`;
+      if (pctEl) pctEl.textContent = `${pct}%`;
+    }
+
+    // Verdict: if one axis > 80%, axes are well-isolated
+    const maxPct = Math.max(avg.roll, avg.pitch, avg.yaw);
+    const verdictEl = document.getElementById(`ct-verdict-${sensorId}`);
+    const warnEl = document.getElementById(`ct-warn-${sensorId}`);
+    if (n >= 10) {
+      if (maxPct > 0.80) {
+        verdictEl.textContent = '✓ Good isolation — single axis dominates';
+        verdictEl.className = 'ct-verdict good';
+        warnEl.classList.remove('visible');
+      } else {
+        verdictEl.textContent = '⚠ Crosstalk — multiple axes moving together';
+        verdictEl.className = 'ct-verdict bad';
+        warnEl.classList.add('visible');
+      }
+    }
+  }
+
+  function updateToggleUI(sensorId) {
+    const s = state[sensorId];
+    for (const axis of ['roll', 'pitch', 'yaw']) {
+      const btn = document.getElementById(`tog-${sensorId}-${axis}`);
+      const on = s.axes[axis];
+      btn.textContent = `${axis.toUpperCase()} ${on ? '✓' : '✗'}`;
+      btn.className = `axis-toggle ${axis}${on ? '' : ' off'}`;
+    }
+  }
+
+  // ── Three.js mini-renderers ────────────────────────────────────────────
+  const cubeScenes = {};
+
+  for (const sensor of SENSORS) {
+    const canvas = elements[sensor.id].canvas;
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer.setPixelRatio(2);
+    renderer.setSize(180, 180);
+    renderer.setClearColor(0x070a14);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+    camera.position.set(2.2, 1.8, 2.2);
+    camera.lookAt(0, 0, 0);
+
+    // Lighting
+    scene.add(new THREE.AmbientLight(0xffffff, 0.4));
+    const dLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    dLight.position.set(2, 3, 2);
+    scene.add(dLight);
+
+    // Small grid + axes
+    scene.add(new THREE.GridHelper(2, 10, 0x1a2440, 0x141c30));
+    scene.add(new THREE.AxesHelper(0.6));
+
+    // The sensor cube — colored faces to help identify orientation
+    const cubeGeo = new THREE.BoxGeometry(0.5, 0.5, 0.5);
+    const cubeMats = [
+      new THREE.MeshLambertMaterial({ color: 0xf05a5a }), // +X red
+      new THREE.MeshLambertMaterial({ color: 0x8a2020 }), // -X dark red
+      new THREE.MeshLambertMaterial({ color: 0x5af07a }), // +Y green
+      new THREE.MeshLambertMaterial({ color: 0x208a30 }), // -Y dark green
+      new THREE.MeshLambertMaterial({ color: 0x5a8ef0 }), // +Z blue
+      new THREE.MeshLambertMaterial({ color: 0x20408a }), // -Z dark blue
+    ];
+    const cube = new THREE.Mesh(cubeGeo, cubeMats);
+    cube.position.set(0, 0.3, 0);
+    scene.add(cube);
+
+    // Direction arrow (forward indicator)
+    const arrowGeo = new THREE.ConeGeometry(0.06, 0.2, 8);
+    const arrowMat = new THREE.MeshBasicMaterial({ color: 0x5ec2f0 });
+    const arrow = new THREE.Mesh(arrowGeo, arrowMat);
+    arrow.rotation.x = -Math.PI / 2;
+    arrow.position.set(0, 0, 0.4);
+    cube.add(arrow);
+
+    // Axis rings on the cube
+    const ringR = new THREE.Mesh(
+      new THREE.TorusGeometry(0.35, 0.008, 8, 48),
+      new THREE.MeshBasicMaterial({ color: 0xf05a5a, transparent: true, opacity: 0.5 })
+    );
+    ringR.rotation.y = Math.PI / 2;
+    cube.add(ringR); // Roll ring (YZ plane)
+
+    const ringP = new THREE.Mesh(
+      new THREE.TorusGeometry(0.35, 0.008, 8, 48),
+      new THREE.MeshBasicMaterial({ color: 0x5af07a, transparent: true, opacity: 0.5 })
+    );
+    ringP.rotation.x = Math.PI / 2;
+    cube.add(ringP); // Pitch ring (XZ plane)
+
+    const ringY = new THREE.Mesh(
+      new THREE.TorusGeometry(0.35, 0.008, 8, 48),
+      new THREE.MeshBasicMaterial({ color: 0x5a8ef0, transparent: true, opacity: 0.5 })
+    );
+    cube.add(ringY); // Yaw ring (XY plane)
+
+    cubeScenes[sensor.id] = { renderer, scene, camera, cube, rings: [ringR, ringP, ringY] };
+  }
+
+  // ── WebSocket connections ──────────────────────────────────────────────
+  const skelStatus = document.getElementById('skel-status');
+  const imuStatus  = document.getElementById('imu-status');
+
+  // Skeleton server (port 8767) — provides chest + arm quaternions
+  let skelWs = null;
+  function connectSkel() {
+    try {
+      skelWs = new WebSocket('ws://127.0.0.1:8767');
+      skelWs.onopen = () => {
+        skelStatus.textContent = 'SKEL ✓';
+        skelStatus.className = 'connection-status connected';
+      };
+      skelWs.onclose = () => {
+        skelStatus.textContent = 'SKEL ✗';
+        skelStatus.className = 'connection-status disconnected';
+        setTimeout(connectSkel, 2000);
+      };
+      skelWs.onerror = () => skelWs.close();
+      skelWs.onmessage = (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          if (data.quats) {
+            for (const [sensorId, qXYZW] of Object.entries(data.quats)) {
+              if (!state[sensorId]) continue;
+              const raw = new THREE.Quaternion(qXYZW[0], qXYZW[1], qXYZW[2], qXYZW[3]);
+              // Apply coord transform for phone sensors only
+              const q = BACKEND_SENSORS.has(sensorId) ? raw : QCOORD.clone().multiply(raw);
+              state[sensorId].rawQuat.copy(q);
+              state[sensorId].live = true;
+
+              // Apply zero offset if set (T-pose calibration)
+              const s = state[sensorId];
+              const displayQ = s.zeroQuat
+                ? s.zeroQuat.clone().multiply(q)
+                : q.clone();
+              s.quat.copy(displayQ);
+
+              // Extract Euler from zeroed quaternion
+              const euler = new THREE.Euler().setFromQuaternion(displayQ, 'XYZ');
+              s.euler.roll  = THREE.MathUtils.radToDeg(euler.x);
+              s.euler.pitch = THREE.MathUtils.radToDeg(euler.y);
+              s.euler.yaw   = THREE.MathUtils.radToDeg(euler.z);
+            }
+
+            if (data.active) {
+              for (const id of data.active) {
+                if (state[id]) state[id].live = true;
+              }
+            }
+          }
+        } catch (err) { /* ignore parse errors */ }
+      };
+    } catch (e) {
+      setTimeout(connectSkel, 2000);
+    }
+  }
+  connectSkel();
+
+  // IMU backend (port 8770) — provides direct Euler angles from Madgwick
+  let imuWs = null;
+  function connectIMU() {
+    try {
+      imuWs = new WebSocket('ws://127.0.0.1:8770');
+      imuWs.onopen = () => {
+        imuStatus.textContent = 'IMU ✓';
+        imuStatus.className = 'connection-status connected';
+      };
+      imuWs.onclose = () => {
+        imuStatus.textContent = 'IMU ✗';
+        imuStatus.className = 'connection-status disconnected';
+        setTimeout(connectIMU, 2000);
+      };
+      imuWs.onerror = () => imuWs.close();
+      imuWs.onmessage = (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          // The IMU backend sends euler_angles: { IMU_1: {roll, pitch, yaw}, ... }
+          if (data.euler_angles) {
+            const map = { 'IMU_1': 'chest', 'IMU_2': 'upper_arm_r', 'IMU_3': 'forearm_r' };
+            for (const [imuName, angles] of Object.entries(data.euler_angles)) {
+              const sensorId = map[imuName];
+              if (sensorId && state[sensorId]) {
+                state[sensorId].imuEuler = { ...angles };
+              }
+            }
+          }
+          // Sync remap state from backend
+          if (data.type === 'axis_remaps' && data.remaps) {
+            const imuToSensor = { 'IMU_1': 'chest', 'IMU_2': 'upper_arm_r', 'IMU_3': 'forearm_r' };
+            for (const [imuName, arr] of Object.entries(data.remaps)) {
+              const sensorId = imuToSensor[imuName];
+              if (sensorId) syncRemapDropdowns(sensorId, arr);
+            }
+          }
+        } catch (err) { /* ignore */ }
+      };
+    } catch (e) {
+      setTimeout(connectIMU, 2000);
+    }
+  }
+  connectIMU();
+
+  // ── Render loop ────────────────────────────────────────────────────────
+  function animate() {
+    requestAnimationFrame(animate);
+
+    for (const sensor of SENSORS) {
+      const s = state[sensor.id];
+      const el = elements[sensor.id];
+      const cs = cubeScenes[sensor.id];
+
+      // Update dot
+      el.dot.className = s.live ? 'dot live' : 'dot';
+
+      // Build filtered quaternion based on toggled axes
+      const euler = s.euler;
+      const filteredEuler = new THREE.Euler(
+        s.axes.roll  ? THREE.MathUtils.degToRad(euler.roll)  : 0,
+        s.axes.pitch ? THREE.MathUtils.degToRad(euler.pitch) : 0,
+        s.axes.yaw   ? THREE.MathUtils.degToRad(euler.yaw)   : 0,
+        'XYZ'
+      );
+      cs.cube.quaternion.setFromEuler(filteredEuler);
+
+      // Update ring visibility based on toggles
+      cs.rings[0].visible = s.axes.roll;
+      cs.rings[1].visible = s.axes.pitch;
+      cs.rings[2].visible = s.axes.yaw;
+
+      // Update Euler display values
+      for (const axis of ['roll', 'pitch', 'yaw']) {
+        const val = euler[axis];
+        const valEl = document.getElementById(`val-${sensor.id}-${axis}`);
+        const barEl = document.getElementById(`bar-${sensor.id}-${axis}`);
+        const rowEl = document.getElementById(`row-${sensor.id}-${axis}`);
+
+        valEl.textContent = `${val >= 0 ? '+' : ''}${val.toFixed(1)}°`;
+        // Bar: map -180..+180 to 0..100%
+        const pct = ((val + 180) / 360) * 100;
+        barEl.style.width = `${Math.max(1, Math.min(99, pct))}%`;
+
+        // Highlight row if axis is changing fast
+        const absVal = Math.abs(val);
+        rowEl.classList.toggle('active-highlight', s.axes[axis] && absVal > 15);
+      }
+
+      // Crosstalk tracking
+      if (s.live) {
+        updateCrosstalk(sensor.id);
+      }
+
+      // Delta display
+      if (s.frozen && s.frozenEuler) {
+        const deltas = {};
+        let maxAxis = 'roll', maxVal = 0;
+        for (const axis of ['roll', 'pitch', 'yaw']) {
+          let d = euler[axis] - s.frozenEuler[axis];
+          // Wrap to -180..180
+          if (d > 180) d -= 360;
+          if (d < -180) d += 360;
+          deltas[axis] = d;
+          const dValEl = document.getElementById(`dval-${sensor.id}-${axis}`);
+          dValEl.textContent = `${d >= 0 ? '+' : ''}${d.toFixed(1)}°`;
+
+          if (Math.abs(d) > maxVal) {
+            maxVal = Math.abs(d);
+            maxAxis = axis;
+          }
+        }
+
+        // Highlight biggest delta
+        for (const axis of ['roll', 'pitch', 'yaw']) {
+          const dValEl = document.getElementById(`dval-${sensor.id}-${axis}`);
+          dValEl.className = axis === maxAxis && maxVal > 5 ? 'delta-value big' : 'delta-value';
+        }
+
+        // Movement description
+        if (maxVal > 5) {
+          el.desc.innerHTML = `Biggest change: <span class="highlight">${maxAxis.toUpperCase()}</span> (${deltas[maxAxis] >= 0 ? '+' : ''}${deltas[maxAxis].toFixed(1)}°). This axis controls the movement you just made.`;
+        } else {
+          el.desc.textContent = 'Move the sensor to see which axis changes most.';
+        }
+      }
+
+      // Render the cube
+      cs.renderer.render(cs.scene, cs.camera);
+    }
+  }
+  animate();
+</script>
+</body>
+</html>

@@ -193,13 +193,20 @@ calibration_progress = 0.0  # 0.0 → 1.0
 
 # Per-IMU axis remapping: maps each logical axis to a signed physical axis.
 # Format per IMU: [[sign, src_index], [sign, src_index], [sign, src_index]]
-# IMU_1 (chest): Arduino 101 bottom strapped to chest, USB/power port facing floor.
-#   Board top faces outward → board +X = wearer's LEFT (mirrored), so negate X.
-#   Board +Y = up, board +Z = forward. → [-X, +Y, +Z]
+#   Index 0 = Roll, Index 1 = Pitch, Index 2 = Yaw
+#
+# Physical motion reference (from T-pose, right arm extended horizontally):
+#   IMU_1 (chest): board bottom strapped to chest, USB port facing floor.
+#     Board top faces outward → board +X = wearer's LEFT (mirrored), negate X.
+#     Board +Y = up, board +Z = forward. → [-X, +Y, -Z]
+#   IMU_2 (upper arm):
+#     Roll-  = left,  Pitch+ = wrist back,  Yaw- = down
+#   IMU_3 (forearm):
+#     Roll+  = left (forward),  Pitch- = wrist back,  Yaw+ = up
 axis_remaps: Dict[str, list] = {
-    "IMU_1": [[-1, 0], [1, 1], [-1, 2]],  # chest:     keep existing (tuned for chest mount)
-    "IMU_2": [[-1, 0], [1, 1], [1, 2]],   # upper arm: viewer debug showed out-X=-X, out-Y=+Y, out-Z=+Z
-    "IMU_3": [[-1, 0], [1, 1], [1, 2]],   # forearm:   same mount convention as upper arm
+    "IMU_1": [[-1, 0], [1, 1], [-1, 2]],  # chest:     Roll=-X, Pitch=+Y, Yaw=-Z
+    "IMU_2": [[1, 1],  [1, 2], [-1, 0]],  # upper arm: Roll=+Y, Pitch=+Z, Yaw=-X
+    "IMU_3": [[1, 1],  [-1, 2], [-1, 0]], # forearm:   Roll=+Y, Pitch=-Z, Yaw=-X
 }
 
 AXIS_LABELS = {"+X": [1, 0], "-X": [-1, 0], "+Y": [1, 1], "-Y": [-1, 1], "+Z": [1, 2], "-Z": [-1, 2], "0": [0, 0]}
