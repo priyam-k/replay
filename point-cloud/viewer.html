@@ -46,6 +46,15 @@
         flex: 1; accent-color: #5ec2f0; cursor: pointer;
       }
       #tl-total { font-size: 11px; color: #6a7fa8; white-space: nowrap; }
+      #res-panel {
+        position: fixed; bottom: 72px; right: 12px;
+        background: rgba(3, 7, 18, 0.75);
+        border: 1px solid rgba(120, 154, 214, 0.45);
+        border-radius: 10px; padding: 8px 12px;
+        font-size: 11px; color: #a9bfe8; z-index: 10;
+        display: flex; align-items: center; gap: 8px;
+      }
+      #res-slider { width: 130px; accent-color: #5ec2f0; cursor: pointer; }
     </style>
   </head>
   <body>
@@ -53,13 +62,19 @@
     <div id="hud">starting...</div>
     <div id="hint">
       Drag to orbit · Scroll to zoom<br>
-      [R] record/stop · [L] go live · [S] save · [C] clear · [K] recalibrate floor<br>
-      Drag a .ironform file to reload a saved session
+      [R] record/stop · [L] go live · [S] save · [C] clear · [K] recalibrate floor · [B] body view<br>
+      RES slider — low: large soft splats · high: small crisp points<br>
+      Drag a .replay file to reload a saved session
     </div>
     <div id="timeline">
       <span id="tl-label">0.0 s</span>
       <input id="tl-slider" type="range" min="0" max="1000" value="0" step="1">
       <span id="tl-total">0.0 s</span>
+    </div>
+    <div id="res-panel">
+      <span>RES</span>
+      <input id="res-slider" type="range" min="0" max="100" value="30" step="1">
+      <span id="res-label">30%</span>
     </div>
 
     <script type="importmap">
@@ -104,28 +119,56 @@
       _dirLight.position.set(2, 4, 3);
       scene.add(_dirLight);
 
+      // ── Resolution → splat uniform interpolation ──────────────────────────
+      // pct 0 = large soft splats (low res), pct 100 = small crisp splats (high res)
+      // Calibrated so pct≈30 matches current look, pct≈80 matches the old look.
+      let _resPct = 30;
+
+      function _resUniforms(pct) {
+        const t = pct / 100;
+        return {
+          baseSize:  20  + (6  - 20)  * t,   // 20 → 6  px world-size
+          maxPxSize: 70  + (28 - 70)  * t,   // 70 → 28 px screen cap
+          alphaMult: 0.08 + (1.0 - 0.08) * t, // 0.08 → 1.0 per-splat alpha
+        };
+      }
+
+      function _applySplatUniforms(mat, pct) {
+        const u = _resUniforms(pct);
+        mat.uniforms.baseSize.value  = u.baseSize;
+        mat.uniforms.maxPxSize.value = u.maxPxSize;
+        mat.uniforms.alphaMult.value = u.alphaMult;
+      }
+
       // ── Gaussian-disk point shader ─────────────────────────────────────────
       function makeSplatMaterial() {
+        const u = _resUniforms(_resPct);
         return new THREE.ShaderMaterial({
-          uniforms: { baseSize: { value: 9.0 } },
+          uniforms: {
+            baseSize:  { value: u.baseSize  },
+            maxPxSize: { value: u.maxPxSize },
+            alphaMult: { value: u.alphaMult },
+          },
           vertexShader: /* glsl */`
             attribute vec3 color;
             varying   vec3 vColor;
             uniform float baseSize;
+            uniform float maxPxSize;
             void main() {
               vColor = color;
               vec4 mv = modelViewMatrix * vec4(position, 1.0);
-              gl_PointSize = clamp(baseSize * (1.5 / -mv.z), 1.0, 40.0);
+              gl_PointSize = clamp(baseSize * (1.5 / -mv.z), 1.0, maxPxSize);
               gl_Position  = projectionMatrix * mv;
             }
           `,
           fragmentShader: /* glsl */`
             varying vec3 vColor;
+            uniform float alphaMult;
             void main() {
               vec2  uv = gl_PointCoord - 0.5;
               float r2 = dot(uv, uv) * 4.0;
               if (r2 > 1.0) discard;
-              gl_FragColor = vec4(vColor, exp(-r2 * 2.5));
+              gl_FragColor = vec4(vColor, exp(-r2 * 2.5) * alphaMult);
             }
           `,
           transparent: true, depthWrite: false, vertexColors: false,
@@ -133,7 +176,7 @@
       }
 
       // ── Live ring buffer ───────────────────────────────────────────────────
-      const MAX_LIVE = 300_000;
+      const MAX_LIVE = 600_000;
       const livePos  = new Float32Array(MAX_LIVE * 3);
       const liveCol  = new Float32Array(MAX_LIVE * 3);
       let   liveWrite  = 0, liveFilled = 0;
@@ -150,7 +193,7 @@
       scene.add(liveCloud);
 
       // ── Recording buffers ──────────────────────────────────────────────────
-      const MAX_REC = 500_000;
+      const MAX_REC = 1_000_000;
       const recPos  = new Float32Array(MAX_REC * 3);
       const recCol  = new Float32Array(MAX_REC * 3);
       let   recCount = 0;
@@ -691,6 +734,19 @@
 
       tlSlider.addEventListener("input", () => _showSkelFrame(parseInt(tlSlider.value)));
 
+      // ── Resolution slider ──────────────────────────────────────────────────
+      const resSlider = document.getElementById("res-slider");
+      const resLabel  = document.getElementById("res-label");
+
+      function applyResolution(pct) {
+        _resPct = pct;
+        resLabel.textContent = `${pct}%`;
+        _applySplatUniforms(liveCloud.material, pct);
+        if (frozenCloud) _applySplatUniforms(frozenCloud.material, pct);
+      }
+
+      resSlider.addEventListener("input", () => applyResolution(parseInt(resSlider.value)));
+
       // ── State ──────────────────────────────────────────────────────────────
       function updateHud() {
         const age = lastTs ? Math.round(performance.now() - lastTs) : -1;
@@ -780,24 +836,21 @@
         updateHud();
       }
 
-      // ── Save / load (.ironform format) ────────────────────────────────────
+      // ── Save / load (.replay format) ──────────────────────────────────────
       // Binary layout:
-      //   magic "IRONFRM\0" (8 bytes)
+      //   magic "REPLAY\0\0" (8 bytes)
       //   u32 pointCount
-      //   f32[ptCount×3] positions
+      //   f32[ptCount×3] positions        (offset 12, always 4-byte aligned)
       //   u8[ptCount×3]  colors
-      //   u32 skelFrameCount
+      //   u32 skelFrameCount              (read via DataView — offset may not be aligned)
       //   u32 skelJsonLength
-      //   utf-8 JSON string of length skelJsonLength  ← skeleton frames array
-      //
-      // Skeleton JSON is compact but flexible — handles variable sensor sets
-      // and can be extended without breaking the format.
+      //   utf-8 JSON string of length skelJsonLength
 
       function saveSession() {
         if (recCount === 0 && recSkelFrames.length === 0) {
           alert("Nothing recorded yet."); return;
         }
-        const magic     = new TextEncoder().encode("IRONFRM\0");  // 8 bytes
+        const magic     = new TextEncoder().encode("REPLAY\0\0");  // 8 bytes
         const ptHeader  = new Uint32Array([recCount]);
         const posOut    = recPos.slice(0, recCount * 3);
         const colU8     = new Uint8Array(recCount * 3);
@@ -811,33 +864,37 @@
         const url  = URL.createObjectURL(blob);
         const a    = document.createElement("a");
         a.href     = url;
-        a.download = `session_${new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")}.ironform`;
+        a.download = `session_${new Date().toISOString().slice(0,19).replace(/[:T]/g,"-")}.replay`;
         a.click();
         URL.revokeObjectURL(url);
       }
 
       function loadSession(buf) {
-        const magic = new TextDecoder().decode(new Uint8Array(buf, 0, 7));
-        if (magic !== "IRONFRM") { console.error("Not a .ironform file"); return; }
+        const magic = new TextDecoder().decode(new Uint8Array(buf, 0, 6));
+        if (magic !== "REPLAY") { console.error("Not a .replay file"); return; }
 
         let off = 8;
         const ptCount = new Uint32Array(buf, off, 1)[0]; off += 4;
-        const posIn   = new Float32Array(buf, off, ptCount * 3); off += ptCount * 12;
-        const colU8   = new Uint8Array(buf, off, ptCount * 3);   off += ptCount * 3;
-        const colIn   = new Float32Array(ptCount * 3);
+        // posIn at offset 12 — always 4-byte aligned ✓
+        const posIn = new Float32Array(buf, off, ptCount * 3); off += ptCount * 12;
+        const colU8 = new Uint8Array(buf, off, ptCount * 3);   off += ptCount * 3;
+        const colIn = new Float32Array(ptCount * 3);
         for (let i = 0; i < ptCount * 3; i++) colIn[i] = colU8[i] / 255;
 
-        const skelHeader = new Uint32Array(buf, off, 2); off += 8;
-        const skelFrameCount = skelHeader[0];
-        const skelJsonLen    = skelHeader[1];
-        const skelJson = new TextDecoder().decode(new Uint8Array(buf, off, skelJsonLen));
+        // Use DataView here: off = 12 + ptCount*15, which is NOT always 4-byte aligned.
+        // Uint32Array(buf, off) would throw RangeError for most ptCount values.
+        const dv = new DataView(buf);
+        const skelFrameCount = dv.getUint32(off, true); off += 4;
+        const skelJsonLen    = dv.getUint32(off, true); off += 4;
+
+        const skelJson   = new TextDecoder().decode(new Uint8Array(buf, off, skelJsonLen));
         const skelFrames = JSON.parse(skelJson);
 
         recPos.set(posIn); recCol.set(colIn); recCount = ptCount;
         recSkelFrames = skelFrames;
         mode = "recording";   // stopRecording() checks this
         stopRecording();
-        console.log(`Loaded ${ptCount.toLocaleString()} pts + ${skelFrameCount} skeleton frames`);
+        console.log(`Loaded ${ptCount.toLocaleString()} pts + ${skelFrameCount} skel frames`);
       }
 
       // ── Drag-drop ──────────────────────────────────────────────────────────
