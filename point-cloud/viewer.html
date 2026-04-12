@@ -98,6 +98,12 @@
       scene.add(new THREE.GridHelper(6, 60, 0x3c5f9e, 0x223352));
       scene.add(new THREE.AxesHelper(0.3));
 
+      // Lights — only affect Lambert/Phong materials (not the point ShaderMaterial)
+      scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+      const _dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
+      _dirLight.position.set(2, 4, 3);
+      scene.add(_dirLight);
+
       // ── Gaussian-disk point shader ─────────────────────────────────────────
       function makeSplatMaterial() {
         return new THREE.ShaderMaterial({
@@ -167,21 +173,21 @@
       // Offset of each joint relative to its parent in the anatomical rest pose (metres, Y-up).
       const SK_OFFSET = {
         hip:           [0,     0,     0],   // root — placed directly from VIO
-        chest:         [0,  0.28,     0],
-        neck:          [0,  0.15,     0],
-        head:          [0,  0.13,     0],
-        leftShoulder:  [-0.20, 0.10,  0],
-        leftElbow:     [0,  -0.28,    0],
-        leftWrist:     [0,  -0.26,    0],
-        rightShoulder: [0.20,  0.10,  0],
-        rightElbow:    [0,  -0.28,    0],
-        rightWrist:    [0,  -0.26,    0],
-        leftHip:       [-0.10, 0,     0],
-        leftKnee:      [0,  -0.45,    0],
-        leftAnkle:     [0,  -0.45,    0],
-        rightHip:      [0.10,  0,     0],
-        rightKnee:     [0,  -0.45,    0],
-        rightAnkle:    [0,  -0.45,    0],
+        chest:         [0,  0.32,     0],
+        neck:          [0,  0.17,     0],
+        head:          [0,  0.15,     0],
+        leftShoulder:  [-0.23, 0.12,  0],
+        leftElbow:     [0,  -0.32,    0],
+        leftWrist:     [0,  -0.30,    0],
+        rightShoulder: [0.23,  0.12,  0],
+        rightElbow:    [0,  -0.32,    0],
+        rightWrist:    [0,  -0.30,    0],
+        leftHip:       [-0.12, 0,     0],
+        leftKnee:      [0,  -0.50,    0],
+        leftAnkle:     [0,  -0.50,    0],
+        rightHip:      [0.12,  0,     0],
+        rightKnee:     [0,  -0.50,    0],
+        rightAnkle:    [0,  -0.50,    0],
       };
 
       // Which sensor ID (from skeleton_server) drives each joint's world rotation.
@@ -242,6 +248,10 @@
         return { mid, end: rootPos.clone().add(toTarget) };
       }
 
+      // How much the ankle target favours hanging straight below the hip vs. following
+      // the FK lean. 0 = pure FK (legs tilt with torso), 1 = pure hang (legs always vertical).
+      const LEG_HANG_BIAS = 0.82;
+
       function applyLegIK(pos, kneeHint) {
         for (const side of ['left', 'right']) {
           const hipJ   = side + 'Hip';
@@ -249,11 +259,18 @@
           const ankleJ = side + 'Ankle';
           if (!pos[hipJ] || !pos[ankleJ]) continue;
 
-          // Pin ankle to floor: keep XZ from FK, clamp Y to >= 0
+          const hip     = pos[hipJ];
           const fkAnkle = pos[ankleJ];
-          const target  = new THREE.Vector3(fkAnkle.x, Math.max(0, fkAnkle.y), fkAnkle.z);
 
-          const { mid, end } = _solveTwoBoneIK(pos[hipJ], target, 0.45, 0.45, kneeHint);
+          // "Hang" target: straight below the hip, on the floor
+          const hangTarget = new THREE.Vector3(hip.x, 0, hip.z);
+          // FK target: where the tilted leg would put the ankle, clamped to floor
+          const fkTarget   = new THREE.Vector3(fkAnkle.x, Math.max(0, fkAnkle.y), fkAnkle.z);
+
+          // Blend: mostly gravity-hang, slight FK lean for natural foot spread
+          const target = hangTarget.clone().lerp(fkTarget, 1 - LEG_HANG_BIAS);
+
+          const { mid, end } = _solveTwoBoneIK(hip, target, 0.50, 0.50, kneeHint);
           pos[kneeJ]  = mid;
           pos[ankleJ] = end;
         }
@@ -274,10 +291,10 @@
 
       // armSegs processed in dependency order (elbow before wrist)
       const _ARM_SEGS = [
-        { joint:'leftElbow',  parent:'leftShoulder',  sensor:'upper_arm_l', len:0.28 },
-        { joint:'leftWrist',  parent:'leftElbow',      sensor:'forearm_l',   len:0.26 },
-        { joint:'rightElbow', parent:'rightShoulder',  sensor:'upper_arm_r', len:0.28 },
-        { joint:'rightWrist', parent:'rightElbow',     sensor:'forearm_r',   len:0.26 },
+        { joint:'leftElbow',  parent:'leftShoulder',  sensor:'upper_arm_l', len:0.32 },
+        { joint:'leftWrist',  parent:'leftElbow',      sensor:'forearm_l',   len:0.30 },
+        { joint:'rightElbow', parent:'rightShoulder',  sensor:'upper_arm_r', len:0.32 },
+        { joint:'rightWrist', parent:'rightElbow',     sensor:'forearm_r',   len:0.30 },
       ];
 
       function applyArmRagdoll(pos, activeSet) {
@@ -453,6 +470,119 @@
         for (const l of Object.values(skelLines))  l.visible = false;
       }
 
+      // ── Body mesh mode ─────────────────────────────────────────────────────
+      // Cylinder-jointed low-poly figure. Toggle with [B].
+      let bodyMode = false;
+
+      const _bMat  = new THREE.MeshLambertMaterial({ color: 0x6a9fd8, transparent: true, opacity: 0.88 });
+      const _hMat  = new THREE.MeshLambertMaterial({ color: 0xddb97a });             // head skin
+      const _fMat  = new THREE.MeshLambertMaterial({ color: 0xf05a20, side: THREE.DoubleSide }); // front indicator
+
+      // [a, b, radius, name]  — cylinders spanning joint-a → joint-b
+      const _BODY_SEGS = [
+        ['hip',           'chest',          0.130, 'torso'],
+        ['leftShoulder',  'rightShoulder',  0.055, 'shoulders'],
+        ['chest',         'neck',           0.058, 'neck'],
+        ['leftShoulder',  'leftElbow',      0.058, 'uArmL'],
+        ['leftElbow',     'leftWrist',      0.047, 'fArmL'],
+        ['rightShoulder', 'rightElbow',     0.058, 'uArmR'],
+        ['rightElbow',    'rightWrist',     0.047, 'fArmR'],
+        ['leftHip',       'leftKnee',       0.078, 'thighL'],
+        ['leftKnee',      'leftAnkle',      0.058, 'shinL'],
+        ['rightHip',      'rightKnee',      0.078, 'thighR'],
+        ['rightKnee',     'rightAnkle',     0.058, 'shinR'],
+      ];
+      const _bodyCyls = {};
+      for (const [,,r,n] of _BODY_SEGS) {
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 1, 8, 1), _bMat.clone());
+        m.visible = false;
+        scene.add(m);
+        _bodyCyls[n] = m;
+      }
+
+      // Head: sphere sitting atop the neck
+      const _headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 9), _hMat);
+      _headMesh.visible = false;
+      scene.add(_headMesh);
+
+      // Chest front indicator: orange disc flush with chest front face
+      const _chestDisc = new THREE.Mesh(new THREE.CircleGeometry(0.075, 14), _fMat);
+      _chestDisc.visible = false;
+      scene.add(_chestDisc);
+
+      // Eye dots — dark spheres on front of head
+      const _eyeGeo = new THREE.SphereGeometry(0.022, 7, 6);
+      const _eyeMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+      const _eyes   = [0,1].map(() => { const m = new THREE.Mesh(_eyeGeo, _eyeMat); m.visible=false; scene.add(m); return m; });
+
+      const _YAXIS = new THREE.Vector3(0,1,0);
+      function _placeCyl(mesh, pa, pb) {
+        if (!pa || !pb) { mesh.visible = false; return; }
+        const d = pb.clone().sub(pa), len = d.length();
+        if (len < 0.005) { mesh.visible = false; return; }
+        mesh.position.copy(pa).lerp(pb, 0.5);
+        const dn = d.normalize();
+        if (Math.abs(dn.dot(_YAXIS)) > 0.9999) {
+          mesh.quaternion.identity();
+          if (dn.y < 0) mesh.rotateX(Math.PI);
+        } else {
+          mesh.quaternion.setFromUnitVectors(_YAXIS, dn);
+        }
+        mesh.scale.y = len;
+        mesh.visible = true;
+      }
+
+      function updateBodyVisuals(pos, sensorQuats) {
+        for (const [a, b,, n] of _BODY_SEGS) _placeCyl(_bodyCyls[n], pos[a], pos[b]);
+
+        // Head sphere: center between neck and head positions
+        const nk = pos['neck'], hd = pos['head'];
+        if (nk && hd) { _headMesh.position.copy(nk).lerp(hd, 0.6); _headMesh.visible = true; }
+        else _headMesh.visible = false;
+
+        // Chest disc + eyes depend on chest quaternion (forward direction)
+        const raw = sensorQuats && sensorQuats['chest'];
+        const cp  = pos['chest'];
+        if (raw && cp) {
+          const cq  = QCOORD_GLOBAL.clone().multiply(
+            new THREE.Quaternion(raw[0], raw[1], raw[2], raw[3]));
+          const fwd   = new THREE.Vector3(0, 0, -1).applyQuaternion(cq);
+          const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cq);
+          const up    = new THREE.Vector3(0, 1, 0).applyQuaternion(cq);
+
+          // Chest disc: sit on the front surface
+          _chestDisc.position.copy(cp).addScaledVector(fwd, 0.132);
+          _chestDisc.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1), fwd);
+          _chestDisc.visible = true;
+
+          // Eyes: front of head, slightly up and apart
+          if (_headMesh.visible) {
+            const hc = _headMesh.position;
+            _eyes[0].position.copy(hc).addScaledVector(fwd, 0.105).addScaledVector(right,  0.042).addScaledVector(up, 0.018);
+            _eyes[1].position.copy(hc).addScaledVector(fwd, 0.105).addScaledVector(right, -0.042).addScaledVector(up, 0.018);
+            for (const e of _eyes) e.visible = true;
+          }
+        } else {
+          _chestDisc.visible = false;
+          for (const e of _eyes) e.visible = false;
+        }
+      }
+
+      function hideBody() {
+        for (const m of Object.values(_bodyCyls)) m.visible = false;
+        _headMesh.visible = false;
+        _chestDisc.visible = false;
+        for (const e of _eyes) e.visible = false;
+      }
+
+      // Combined visual update — respects bodyMode toggle
+      let _lastQuats = {};
+      function updateVisuals(pos, activeSet, quats) {
+        _lastQuats = quats || {};
+        if (bodyMode) { hideBody(); updateBodyVisuals(pos, quats); hideSkeleton(); }
+        else          { hideBody(); updateSkeletonVisuals(pos, activeSet); }
+      }
+
       // ── Camera marker ──────────────────────────────────────────────────────
       const camMarker = new THREE.Mesh(
         new THREE.SphereGeometry(0.02, 12, 12),
@@ -468,7 +598,7 @@
       // ARKit's VIO origin is wherever the session started, not the floor.
       // We assume the phone (chest) is ~130 cm above the ground at calibration time.
       // skelYOffset shifts all VIO Y values so that phone Y=initial maps to Y=1.30.
-      const PHONE_HEIGHT_M = 1.15;   // metres — adjust if needed
+      const PHONE_HEIGHT_M = 1.35;   // metres — chest height above floor (~1.75m person)
       let skelYOffset = null;        // set on first skeleton frame or [K] key
 
       function calibrateSkelHeight(rootY) {
@@ -556,7 +686,7 @@
 
         const pos = computeFK(applyYOffset(frame.root), frame.quats);
         postProcessFK(pos, new Set(frame.active), frame.quats);
-        updateSkeletonVisuals(pos, new Set(frame.active));
+        updateVisuals(pos, new Set(frame.active), frame.quats);
       }
 
       tlSlider.addEventListener("input", () => _showSkelFrame(parseInt(tlSlider.value)));
@@ -571,7 +701,7 @@
             : `LIVE  ${liveFilled.toLocaleString()} / ${MAX_LIVE.toLocaleString()} pts`;
         hud.textContent = [
           `pc: ${connected ? "✓" : "✗"}:8765  skel: ${skelConnected ? "✓" : "✗"}:8767   ${modeStr}`,
-          `rx: ${rx}  skel_rx: ${skRx}  age_ms: ${age >= 0 ? age : "-"}`,
+          `rx: ${rx}  skel_rx: ${skRx}  age_ms: ${age >= 0 ? age : "-"}  view: ${bodyMode ? "BODY [B]" : "SKEL [B]"}`,
           `errors: ${errors}`,
         ].join("\n");
       }
@@ -635,7 +765,7 @@
         // Run FK, post-process (leg IK + arm ragdoll), then render
         const pos = computeFK(applyYOffset(data.root), data.quats);
         postProcessFK(pos, new Set(data.active), data.quats);
-        updateSkeletonVisuals(pos, new Set(data.active));
+        updateVisuals(pos, new Set(data.active), data.quats);
 
         // Record skeleton timestep if recording
         if (mode === "recording") {
@@ -788,6 +918,11 @@
             // Recalibrate floor: assume phone is currently at PHONE_HEIGHT_M above ground
             skelYOffset = null;   // applyYOffset() will re-snap on next skeleton frame
             syncCloudOffset();    // snap clouds back to Y=0 until new offset is known
+            break;
+          case "B":
+            bodyMode = !bodyMode;
+            if (!bodyMode) hideBody();
+            updateHud();
             break;
           case "ARROWLEFT":
             if (mode === "frozen") _showSkelFrame(_tlFrameIdx - 1);
