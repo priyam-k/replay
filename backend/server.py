@@ -72,6 +72,15 @@ IMU_STALE_TIMEOUT = 2.0
 # provides chest orientation into skeleton_server via the ARKT pipeline.
 SKELETON_SERVER_URL = "ws://127.0.0.1:8769"
 
+# Coordinate frame conversion: Madgwick world (Z-up, ENU) → Three.js world (Y-up).
+# Applied in the relay so the viewer receives arm quaternions already in Y-up frame
+# and does NOT need to apply its own QCOORD correction for these sensors.
+# Composed: Rx(-90°) * Rz(+90°) maps:
+#   Madgwick Z (up)      → Three.js Y (up)
+#   arm offset [0,-1,0]  → [1,0,0] (horizontal right in T-pose)
+# scipy [x,y,z,w]: [-0.5, 0.5, 0.5, 0.5]
+QCOORD_RELAY = Rotation.from_quat([-0.5, 0.5, 0.5, 0.5])
+
 # Maps IMU name → skeleton_server sensor ID → FK joint name (for calibration lookup)
 SKELETON_RELAY_MAP: Dict[str, tuple] = {
     "IMU_2": ("upper_arm_r", "upper_arm"),  # tricep sensor → rightShoulder worldRot
@@ -614,11 +623,15 @@ async def broadcast_loop(mock: bool, fps: int = 20):
                 if cal is not None and fk_joint in cal:
                     # cal[fk_joint] is already inv(q_tpose) as a Rotation object.
                     # q_rel = inv(q_tpose) * q_live — rotation relative to T-pose frame.
-                    # In T-pose: output = identity. On movement: output = delta from T-pose.
-                    q_rel = (cal[fk_joint] * Rotation.from_quat(q_scipy)).as_quat()
-                    q_xyzw = q_rel.tolist()
+                    q_calibrated = cal[fk_joint] * Rotation.from_quat(q_scipy)
                 else:
-                    q_xyzw = q_scipy.tolist()
+                    q_calibrated = Rotation.from_quat(q_scipy)
+
+                # Apply Z-up (Madgwick) → Y-up (Three.js) frame conversion here
+                # so the viewer receives arm quaternions already in the Three.js world
+                # frame and skips its own QCOORD correction for these sensors.
+                q_yup = QCOORD_RELAY * q_calibrated
+                q_xyzw = q_yup.as_quat().tolist()
 
                 try:
                     await _skeleton_ws.send(json.dumps({"id": sensor_id, "q": q_xyzw}))

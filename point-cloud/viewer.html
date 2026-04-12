@@ -55,6 +55,54 @@
         display: flex; align-items: center; gap: 8px;
       }
       #res-slider { width: 130px; accent-color: #5ec2f0; cursor: pointer; }
+
+      /* ── IMU Axis Config Panel ── */
+      #imu-panel {
+        display: none;
+        position: fixed; top: 12px; right: 12px;
+        background: rgba(3, 7, 18, 0.92);
+        border: 1px solid rgba(94, 194, 240, 0.5);
+        border-radius: 10px; padding: 12px 16px;
+        font-size: 12px; z-index: 20; min-width: 260px;
+        color: #d8e6ff;
+      }
+      #imu-panel.visible { display: block; }
+      #imu-panel h3 {
+        margin: 0 0 10px; font-size: 11px; letter-spacing: 1.5px;
+        color: #5ec2f0; text-transform: uppercase;
+      }
+      .imu-section { margin-bottom: 14px; }
+      .imu-section:last-child { margin-bottom: 0; }
+      .imu-section-title {
+        color: #a9bfe8; margin-bottom: 7px; font-size: 10px;
+        letter-spacing: 1px; text-transform: uppercase;
+        border-bottom: 1px solid rgba(120,154,214,0.2); padding-bottom: 4px;
+      }
+      .imu-axes {
+        display: grid; grid-template-columns: 50px 1fr; gap: 5px 10px;
+        align-items: center; margin-bottom: 6px;
+      }
+      .imu-axes label { color: #6a7fa8; font-size: 11px; }
+      .imu-axes select {
+        background: #0d1524; color: #d8e6ff;
+        border: 1px solid rgba(120,154,214,0.3);
+        border-radius: 4px; padding: 3px 6px;
+        font-size: 11px; font-family: inherit; cursor: pointer;
+        width: 100%;
+      }
+      .imu-axes select:focus { outline: 1px solid #5ec2f0; }
+      .imu-reset {
+        margin-top: 4px; padding: 3px 10px; font-size: 10px;
+        background: rgba(60,95,158,0.25); color: #a9bfe8;
+        border: 1px solid rgba(120,154,214,0.3);
+        border-radius: 4px; cursor: pointer; font-family: inherit;
+        letter-spacing: 0.5px;
+      }
+      .imu-reset:hover { background: rgba(60,95,158,0.55); color: #d8e6ff; }
+      #imu-panel .imu-hint {
+        margin-top: 10px; font-size: 10px; color: #4a5f7a;
+        border-top: 1px solid rgba(120,154,214,0.15); padding-top: 7px;
+      }
     </style>
   </head>
   <body>
@@ -62,7 +110,7 @@
     <div id="hud">starting...</div>
     <div id="hint">
       Drag to orbit · Scroll to zoom<br>
-      [R] record/stop · [L] go live · [S] save · [C] clear · [K] recalibrate floor · [B] body view<br>
+      [R] record/stop · [L] go live · [S] save · [C] clear · [K] recalibrate floor + IMU T-pose · [B] body view · [I] IMU axes<br>
       RES slider — low: large soft splats · high: small crisp points<br>
       Drag a .replay file to reload a saved session
     </div>
@@ -71,6 +119,7 @@
       <input id="tl-slider" type="range" min="0" max="1000" value="0" step="1">
       <span id="tl-total">0.0 s</span>
     </div>
+    <div id="imu-panel"></div>
     <div id="res-panel">
       <span>RES</span>
       <input id="res-slider" type="range" min="0" max="100" value="30" step="1">
@@ -419,14 +468,26 @@
         // Pre-multiplying every sensor quaternion by this constant correction means
         // an upright standing person (Q_raw ≈ +90° about X in CMMotion) becomes
         // identity in Three.js, and REST_OFFSET Y-axis offsets point the right way.
+        // QCOORD: converts CMMotionManager Z-up frame → Three.js Y-up frame.
+        // Applied only to the chest sensor (from iPhone ARKit/CMMotionManager).
+        // Arm sensors (upper_arm_r/l, forearm_r/l) are pre-converted to Y-up
+        // in backend/server.py relay (QCOORD_RELAY) — no transform needed here.
         const QCOORD = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2); // -90° X
+
+        // Sensors relayed from backend/server.py: already in Three.js Y-up frame.
+        const BACKEND_SENSORS = new Set([
+          'upper_arm_r', 'forearm_r', 'upper_arm_l', 'forearm_l',
+          'upper_leg_r', 'lower_leg_r', 'upper_leg_l', 'lower_leg_l',
+        ]);
 
         function getQ(sensorId) {
           if (!sensorId) return null;
           const q = sensorQuats[sensorId];
           if (!q) return null;
-          // QCOORD * Q_raw  — converts Z-up sensor frame → Y-up Three.js frame
-          return QCOORD.clone().multiply(new THREE.Quaternion(q[0], q[1], q[2], q[3]));
+          const raw = new THREE.Quaternion(q[0], q[1], q[2], q[3]);
+          // Chest comes from CMMotionManager (Z-up) → needs QCOORD.
+          // Backend sensors arrive pre-converted to Y-up → use directly.
+          return BACKEND_SENSORS.has(sensorId) ? raw : QCOORD.clone().multiply(raw);
         }
 
         // Hip is derived from VIO chest position: hip = chest - chestRot.apply(chestOffset)
@@ -756,7 +817,7 @@
             ? `❚❚ FROZEN  ${recCount.toLocaleString()} pts  ${recSkelFrames.length} skel frames`
             : `LIVE  ${liveFilled.toLocaleString()} / ${MAX_LIVE.toLocaleString()} pts`;
         hud.textContent = [
-          `pc: ${connected ? "✓" : "✗"}:8765  skel: ${skelConnected ? "✓" : "✗"}:8767   ${modeStr}`,
+          `pc: ${connected ? "✓" : "✗"}:8765  skel: ${skelConnected ? "✓" : "✗"}:8767  imu: ${imuConnected ? "✓" : "✗"}:8770   ${modeStr}`,
           `rx: ${rx}  skel_rx: ${skRx}  age_ms: ${age >= 0 ? age : "-"}  view: ${bodyMode ? "BODY [B]" : "SKEL [B]"}`,
           `errors: ${errors}`,
         ].join("\n");
@@ -949,6 +1010,152 @@
         });
       }
 
+      // ── WebSocket: backend/server.py (ESP32 IMU calibration) ──────────────
+      let imuWs = null;
+      let imuConnected = false;
+
+      function connectIMU() {
+        imuWs = new WebSocket("ws://127.0.0.1:8770");
+        imuWs.addEventListener("open",  () => { imuConnected = true;  updateHud(); });
+        imuWs.addEventListener("close", () => {
+          imuConnected = false; updateHud();
+          setTimeout(connectIMU, 2000);
+        });
+        imuWs.addEventListener("error", () => {});   // suppress console noise when backend isn't running
+        imuWs.addEventListener("message", (e) => {
+          try {
+            const msg = JSON.parse(e.data);
+            if (msg.type === "axis_remaps") applyRemapUpdate(msg.remaps);
+          } catch {}
+        });
+      }
+
+      function calibrateIMU() {
+        if (imuWs && imuWs.readyState === WebSocket.OPEN) {
+          imuWs.send("calibrate");
+          console.log("[IMU] calibrate sent");
+        } else {
+          console.warn("[IMU] backend not connected — calibrate skipped");
+        }
+      }
+
+      // ── IMU Axis Config Panel ──────────────────────────────────────────────
+      // Sends remap:IMU_NAME:+X,+Y,+Z to backend/server.py (port 8770).
+      // Backend resets the Madgwick filter and invalidates calibration on remap.
+      // Options per output axis: +X -X +Y -Y +Z -Z
+      // Upper arm = IMU_2, Forearm = IMU_3.
+
+      const AXIS_OPTIONS = ['+X','-X','+Y','-Y','+Z','-Z'];
+      const IMU_REMAP_TARGETS = [
+        { id: 'IMU_2', label: 'UPPER ARM' },
+        { id: 'IMU_3', label: 'FOREARM'   },
+      ];
+
+      // Mirrors backend axis_remaps — updated when server broadcasts axis_remaps.
+      const currentRemaps = {
+        IMU_2: ['+X', '+Y', '+Z'],
+        IMU_3: ['+X', '+Y', '+Z'],
+      };
+
+      let imuPanelVisible = false;
+
+      function buildIMUPanel() {
+        const panel = document.getElementById('imu-panel');
+        panel.innerHTML = '<h3>IMU Axis Config</h3>';
+
+        for (const { id, label } of IMU_REMAP_TARGETS) {
+          const sec = document.createElement('div');
+          sec.className = 'imu-section';
+
+          const title = document.createElement('div');
+          title.className = 'imu-section-title';
+          title.textContent = `${label}  (${id})`;
+          sec.appendChild(title);
+
+          const grid = document.createElement('div');
+          grid.className = 'imu-axes';
+
+          const axLabels = ['out-X →', 'out-Y →', 'out-Z →'];
+          for (let i = 0; i < 3; i++) {
+            const lbl = document.createElement('label');
+            lbl.textContent = axLabels[i];
+
+            const sel = document.createElement('select');
+            sel.id = `remap_${id}_${i}`;
+            for (const opt of AXIS_OPTIONS) {
+              const o = document.createElement('option');
+              o.value = opt; o.textContent = opt;
+              if (opt === currentRemaps[id][i]) o.selected = true;
+              sel.appendChild(o);
+            }
+            sel.addEventListener('change', () => sendRemap(id));
+
+            grid.appendChild(lbl);
+            grid.appendChild(sel);
+          }
+          sec.appendChild(grid);
+
+          const resetBtn = document.createElement('button');
+          resetBtn.className = 'imu-reset';
+          resetBtn.textContent = 'Reset to +X +Y +Z';
+          resetBtn.addEventListener('click', () => resetRemap(id));
+          sec.appendChild(resetBtn);
+
+          panel.appendChild(sec);
+        }
+
+        const hint = document.createElement('div');
+        hint.className = 'imu-hint';
+        hint.textContent = '[K] T-pose calibrate after changing axes · [I] close';
+        panel.appendChild(hint);
+      }
+
+      function sendRemap(imuId) {
+        const axes = [0, 1, 2].map(i => {
+          const sel = document.getElementById(`remap_${imuId}_${i}`);
+          return sel ? sel.value : '+X';
+        });
+        currentRemaps[imuId] = axes;
+        if (imuWs && imuWs.readyState === WebSocket.OPEN) {
+          imuWs.send(`remap:${imuId}:${axes.join(',')}`);
+          console.log(`[IMU] remap:${imuId}:${axes.join(',')}`);
+        } else {
+          console.warn('[IMU] not connected — remap not sent');
+        }
+      }
+
+      function resetRemap(imuId) {
+        const defaults = ['+X', '+Y', '+Z'];
+        for (let i = 0; i < 3; i++) {
+          const sel = document.getElementById(`remap_${imuId}_${i}`);
+          if (sel) sel.value = defaults[i];
+        }
+        sendRemap(imuId);
+      }
+
+      function toggleIMUPanel() {
+        imuPanelVisible = !imuPanelVisible;
+        const panel = document.getElementById('imu-panel');
+        if (imuPanelVisible) {
+          buildIMUPanel();
+          panel.classList.add('visible');
+        } else {
+          panel.classList.remove('visible');
+        }
+      }
+
+      // Sync selects when backend broadcasts updated remaps (e.g. after another client changes them).
+      function applyRemapUpdate(remaps) {
+        for (const [imuId, axes] of Object.entries(remaps)) {
+          if (!currentRemaps[imuId]) continue;
+          currentRemaps[imuId] = axes;
+          for (let i = 0; i < 3; i++) {
+            const sel = document.getElementById(`remap_${imuId}_${i}`);
+            if (sel && axes[i]) sel.value = axes[i];
+          }
+        }
+      }
+
       // ── Keys ───────────────────────────────────────────────────────────────
       window.addEventListener("keydown", (e) => {
         switch (e.key.toUpperCase()) {
@@ -972,14 +1179,19 @@
             }
             break;
           case "K":
-            // Recalibrate floor: assume phone is currently at PHONE_HEIGHT_M above ground
+            // Recalibrate floor (phone) + T-pose (ESP32 IMU sensors)
+            // Stand in T-pose when pressing this.
             skelYOffset = null;   // applyYOffset() will re-snap on next skeleton frame
             syncCloudOffset();    // snap clouds back to Y=0 until new offset is known
+            calibrateIMU();       // send "calibrate" to backend/server.py
             break;
           case "B":
             bodyMode = !bodyMode;
             if (!bodyMode) hideBody();
             updateHud();
+            break;
+          case "I":
+            toggleIMUPanel();
             break;
           case "ARROWLEFT":
             if (mode === "frozen") _showSkelFrame(_tlFrameIdx - 1);
@@ -1007,6 +1219,7 @@
       hud.textContent = "booted — connecting…";
       connectPC();
       connectSkel();
+      connectIMU();
       animate();
     </script>
   </body>
