@@ -39,6 +39,7 @@ export const state = {
   // Skeleton
   skelYOffset: null,
   lastQuats: {},
+  lastSkelFrame: null,   // most recent live skeleton frame (for T-pose capture)
 
   // Hero
   heroDismissed: false,

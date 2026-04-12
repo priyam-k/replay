@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import {
   SK_PARENT, SK_OFFSET, SK_SENSOR, SK_ORDER,
   QCOORD_GLOBAL, BACKEND_SENSORS,
+  SENSOR_TWIST_AXES, SK_REST_DIR, SK_BONE_LEN,
 } from './skeleton-data.js';
 
 // ── Leg IK ──────────────────────────────────────────────────────────────
@@ -98,6 +99,49 @@ function applyArmRagdoll(pos, activeSet) {
   }
 }
 
+// ── T-pose chest calibration anchor (mutable, set by ui.js on calibrate) ─
+export const tPoseChestCalibration = { chestQ: null };
+
+// ── FK helpers (ported from viewer.html HOPEFULLY FINAL commit) ──────────
+
+export function getRawViewerQuat(sensorId, sensorQuats) {
+  if (!sensorId) return null;
+  const q = sensorQuats[sensorId];
+  if (!q) return null;
+  const raw = new THREE.Quaternion(q[0], q[1], q[2], q[3]);
+  return BACKEND_SENSORS.has(sensorId) ? raw : QCOORD_GLOBAL.clone().multiply(raw);
+}
+
+function getCalibratedQuat(sensorId, sensorQuats, chestQ) {
+  const raw = getRawViewerQuat(sensorId, sensorQuats);
+  if (!raw) return null;
+  if (sensorId === 'chest' && tPoseChestCalibration.chestQ && chestQ) {
+    return tPoseChestCalibration.chestQ.clone().invert().multiply(chestQ.clone());
+  }
+  return raw;
+}
+
+function findNearestSensorAncestorJoint(jointName) {
+  let ancestor = SK_PARENT[jointName];
+  while (ancestor) {
+    if (SK_SENSOR[ancestor]) return ancestor;
+    ancestor = SK_PARENT[ancestor];
+  }
+  return null;
+}
+
+// Swing-twist decomposition: q = q_swing * q_twist
+function decomposeSwingTwist(q, twistAxis) {
+  const axis = twistAxis.clone().normalize();
+  const vec = new THREE.Vector3(q.x, q.y, q.z);
+  const projection = axis.multiplyScalar(vec.dot(axis));
+  const twist = new THREE.Quaternion(projection.x, projection.y, projection.z, q.w);
+  const normSq = twist.x**2 + twist.y**2 + twist.z**2 + twist.w**2;
+  if (normSq < 1e-10) return { swing: q.clone(), twist: new THREE.Quaternion() };
+  twist.normalize();
+  return { swing: q.clone().multiply(twist.clone().invert()), twist };
+}
+
 // ── Public API ──────────────────────────────────────────────────────────
 
 export function postProcessFK(pos, activeSet, sensorQuats) {
@@ -114,32 +158,73 @@ export function postProcessFK(pos, activeSet, sensorQuats) {
   applyArmRagdoll(pos, activeSet);
 }
 
+// ── Forward kinematics (ported from ESP-integration kinematics.py) ───────
+// Algorithm:
+//   1. q_calibrated = q_cal_inv * q_raw  (T-pose offset removal)
+//   2. q_relative   = inv(nearest_sensor_ancestor_cal) * q_child_cal
+//   3. dirRot       = parent_dirRot * swing(q_relative)  (twist stripped)
+//   4. position     = parent_pos + dirRot.apply(rest_direction * bone_length)
 export function computeFK(rootPos, sensorQuats) {
-  const pos = {}, rot = {};
+  const pos = {}, rot = {}, calRot = {}, dirRot = {};
   const IDENTITY = new THREE.Quaternion();
-  const QCOORD = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
 
-  function getQ(sensorId) {
-    if (!sensorId) return null;
-    const q = sensorQuats[sensorId];
-    if (!q) return null;
-    const raw = new THREE.Quaternion(q[0], q[1], q[2], q[3]);
-    return BACKEND_SENSORS.has(sensorId) ? raw : QCOORD.clone().multiply(raw);
-  }
-
-  const chestQ = getQ('chest') || IDENTITY.clone();
-  const chestOffset = new THREE.Vector3(...SK_OFFSET['chest']).applyQuaternion(chestQ);
+  // ── Root: hip derived from VIO chest position ──
+  const chestQ = getRawViewerQuat('chest', sensorQuats) || IDENTITY.clone();
+  const chestBoneVec = new THREE.Vector3(...SK_REST_DIR['chest']).multiplyScalar(SK_BONE_LEN['chest']);
+  const chestOffset = chestBoneVec.clone().applyQuaternion(chestQ);
   pos['hip'] = new THREE.Vector3(...rootPos).sub(chestOffset);
   rot['hip'] = chestQ.clone();
+  calRot['hip'] = chestQ.clone();
+  dirRot['hip'] = chestQ.clone();
 
   for (const name of SK_ORDER) {
     if (name === 'hip') continue;
     const parentName = SK_PARENT[name];
-    const parentRot  = rot[parentName];
-    const thisQ      = getQ(SK_SENSOR[name]);
-    rot[name] = thisQ ? thisQ.clone() : parentRot.clone();
-    const v = new THREE.Vector3(...SK_OFFSET[name]).applyQuaternion(parentRot);
-    pos[name] = pos[parentName].clone().add(v);
+    const parentDir  = dirRot[parentName];
+    const sensorId   = SK_SENSOR[name];
+    const thisQ      = getRawViewerQuat(sensorId, sensorQuats);
+    const thisCalQ   = getCalibratedQuat(sensorId, sensorQuats, chestQ);
+
+    rot[name]    = thisQ    ? thisQ.clone()    : rot[parentName].clone();
+    calRot[name] = thisCalQ ? thisCalQ.clone() : calRot[parentName].clone();
+
+    // ── Compute direction rotation (bone placement) ──
+    if (!thisQ || !sensorId) {
+      dirRot[name] = parentDir.clone();
+    } else {
+      const ancestorJoint  = findNearestSensorAncestorJoint(name);
+      const ancestorSensor = ancestorJoint ? SK_SENSOR[ancestorJoint] : null;
+      const isBackend          = BACKEND_SENSORS.has(sensorId);
+      const ancestorIsBackend  = ancestorSensor && BACKEND_SENSORS.has(ancestorSensor);
+      const ancestorFrameMismatch = isBackend && !ancestorIsBackend;
+
+      if (ancestorFrameMismatch) {
+        // Backend sensor with a differently-framed ancestor: use world quat directly.
+        dirRot[name] = thisQ.clone();
+      } else {
+        const ancestorCal = ancestorJoint ? (calRot[ancestorJoint] || IDENTITY.clone()) : IDENTITY.clone();
+        const qRelative   = ancestorCal.clone().invert().multiply(calRot[name].clone());
+        const twistAxis   = SENSOR_TWIST_AXES[name];
+        if (twistAxis) {
+          const { swing } = decomposeSwingTwist(qRelative, twistAxis);
+          dirRot[name] = parentDir.clone().multiply(swing);
+        } else if (!ancestorJoint) {
+          dirRot[name] = calRot[name].clone();
+        } else {
+          dirRot[name] = parentDir.clone().multiply(qRelative);
+        }
+      }
+    }
+
+    // ── Compute position ──
+    const boneLen = SK_BONE_LEN[name];
+    if (boneLen > 0) {
+      const boneVec    = new THREE.Vector3(...SK_REST_DIR[name]).multiplyScalar(boneLen);
+      const rotatedBone = boneVec.applyQuaternion(dirRot[name]);
+      pos[name] = pos[parentName].clone().add(rotatedBone);
+    } else {
+      pos[name] = pos[parentName].clone();
+    }
   }
   return pos;
 }

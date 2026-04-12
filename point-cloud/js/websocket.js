@@ -38,8 +38,11 @@ export function connectSkel() {
   });
   ws.addEventListener('message', (e) => {
     if (state.mode === 'frozen') return;
-    try { handleSkeletonFrame(JSON.parse(e.data)); }
-    catch { state.errors++; state.onUpdate?.(); }
+    try {
+      const data = JSON.parse(e.data);
+      state.lastSkelFrame = data;
+      handleSkeletonFrame(data);
+    } catch { state.errors++; state.onUpdate?.(); }
   });
 }
 

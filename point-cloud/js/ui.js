@@ -4,6 +4,7 @@
 import { state } from './state.js';
 import { startRecording, stopRecording, enterLive, saveSession, showSkelFrame, getTlFrameIdx, syncCloudOffset, tlSetPlaying } from './recording.js';
 import { connectPC, connectSkel, connectIMU, calibrateIMU } from './websocket.js';
+import { tPoseChestCalibration, getRawViewerQuat } from './skeleton-fk.js';
 import { hideSkeleton, hideMainBody } from './skeleton-visuals.js';
 import { liveGeo } from './scene-main.js';
 import { applySplatUniforms } from './splat-material.js';
@@ -109,6 +110,13 @@ export function initToolbar() {
 
   document.getElementById('btn-calib')?.addEventListener('click', () => {
     state.skelYOffset = null; syncCloudOffset(); calibrateIMU();
+    // Capture chest T-pose anchor for chest-relative arm FK
+    if (state.lastSkelFrame?.quats?.chest) {
+      tPoseChestCalibration.chestQ = getRawViewerQuat('chest', state.lastSkelFrame.quats);
+      console.log('[IMU] chest-relative T-pose anchor captured');
+    } else {
+      console.warn('[IMU] no live chest frame; chest-relative anchor unchanged');
+    }
   });
 
   document.getElementById('btn-body')?.addEventListener('click', () => {
@@ -145,6 +153,10 @@ export function initKeyboardShortcuts() {
         break;
       case 'K':
         state.skelYOffset = null; syncCloudOffset(); calibrateIMU();
+        if (state.lastSkelFrame?.quats?.chest) {
+          tPoseChestCalibration.chestQ = getRawViewerQuat('chest', state.lastSkelFrame.quats);
+          console.log('[IMU] chest-relative T-pose anchor captured');
+        }
         break;
       case 'B':
         state.bodyMode = !state.bodyMode;

@@ -8,7 +8,15 @@ const IMU_REMAP_TARGETS = [
   { id: 'IMU_2', label: 'Upper Arm' },
   { id: 'IMU_3', label: 'Forearm'   },
 ];
-const currentRemaps = { IMU_2: ['+X', '+Y', '+Z'], IMU_3: ['+X', '+Y', '+Z'] };
+// Defaults must match backend/server.py axis_remaps (Roll/Pitch/Yaw order).
+const REMAP_DEFAULTS = {
+  IMU_2: ['+Y', '+Z', '-X'],   // upper arm: Roll=+Y, Pitch=+Z, Yaw=-X
+  IMU_3: ['+Y', '-Z', '-X'],   // forearm:   Roll=+Y, Pitch=-Z, Yaw=-X
+};
+const currentRemaps = {
+  IMU_2: [...REMAP_DEFAULTS.IMU_2],
+  IMU_3: [...REMAP_DEFAULTS.IMU_3],
+};
 
 function sendRemap(imuId) {
   const axes = [0, 1, 2].map(i => {
@@ -22,7 +30,8 @@ function sendRemap(imuId) {
 }
 
 function resetRemap(imuId) {
-  ['+X', '+Y', '+Z'].forEach((v, i) => {
+  const defaults = REMAP_DEFAULTS[imuId] || ['+X', '+Y', '+Z'];
+  defaults.forEach((v, i) => {
     const sel = document.getElementById(`remap_${imuId}_${i}`);
     if (sel) sel.value = v;
   });
@@ -57,7 +66,7 @@ export function buildIMUSettings() {
     wrap.appendChild(grid);
     const btn = document.createElement('button');
     btn.className = 'sd-btn';
-    btn.textContent = 'RESET';
+    btn.textContent = `Reset to ${REMAP_DEFAULTS[id].join(' ')}`;
     btn.addEventListener('click', () => resetRemap(id));
     wrap.appendChild(btn);
     container.appendChild(wrap);
