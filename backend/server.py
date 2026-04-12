@@ -64,6 +64,23 @@ IMU_ID_MAP: Dict[int, str] = {1: "IMU_1", 2: "IMU_2", 3: "IMU_3"}
 IMU_STALE_TIMEOUT = 2.0
 
 # ---------------------------------------------------------------------------
+# Point-cloud skeleton relay
+# ---------------------------------------------------------------------------
+# skeleton_server.py (port 8769) accepts:  {"id": "upper_arm_r", "q": [x,y,z,w]}
+# We relay IMU_2 and IMU_3 there so the LiDAR viewer gets arm motion.
+# IMU_1 (chest) is intentionally excluded — the iPhone/ARKit stream already
+# provides chest orientation into skeleton_server via the ARKT pipeline.
+SKELETON_SERVER_URL = "ws://127.0.0.1:8769"
+
+SKELETON_RELAY_MAP: Dict[str, str] = {
+    "IMU_2": "upper_arm_r",   # right upper arm  → rightElbow in viewer
+    "IMU_3": "forearm_r",     # right forearm     → rightWrist in viewer
+    # "IMU_1": "chest",       # skipped — phone handles chest via ARKit
+}
+
+_skeleton_ws = None  # live WS connection to skeleton_server, or None
+
+# ---------------------------------------------------------------------------
 # Per-mode configurations
 # ---------------------------------------------------------------------------
 MODE_CONFIGS = {
@@ -535,6 +552,26 @@ def get_axis_config_dict() -> Dict[str, dict]:
     }
 
 
+async def skeleton_relay_loop():
+    """Maintain a persistent WS connection to skeleton_server:8769.
+    Reconnects automatically. The broadcast_loop sends quaternions each tick
+    by writing to _skeleton_ws whenever it is not None.
+    """
+    global _skeleton_ws
+    while True:
+        try:
+            async with websockets.connect(SKELETON_SERVER_URL, max_size=64 * 1024) as ws:
+                print(f"[RELAY] Connected to skeleton_server at {SKELETON_SERVER_URL}")
+                _skeleton_ws = ws
+                await ws.wait_closed()
+                print("[RELAY] skeleton_server connection closed")
+        except Exception as e:
+            print(f"[RELAY] skeleton_server unavailable ({e}) — retry in 2s")
+        finally:
+            _skeleton_ws = None
+        await asyncio.sleep(2.0)
+
+
 async def broadcast_loop(mock: bool, fps: int = 20):
     """Compute and broadcast frames at a fixed rate."""
     interval = 1.0 / fps
@@ -562,16 +599,31 @@ async def broadcast_loop(mock: bool, fps: int = 20):
                 *(ws.send(payload) for ws in connected_clients),
                 return_exceptions=True,
             )
+
+        # ── Relay arm quaternions to skeleton_server (point-cloud pipeline) ──
+        # Madgwick gives [w,x,y,z]; skeleton_server expects [x,y,z,w].
+        if _skeleton_ws is not None:
+            for imu_name, sensor_id in SKELETON_RELAY_MAP.items():
+                q = device_quats[imu_name]  # [w, x, y, z]
+                q_xyzw = [float(q[1]), float(q[2]), float(q[3]), float(q[0])]
+                try:
+                    await _skeleton_ws.send(json.dumps({"id": sensor_id, "q": q_xyzw}))
+                except Exception:
+                    pass  # relay loop will reconnect
+
         await asyncio.sleep(interval)
 
 
 async def run(port: int, udp_port: int, mock: bool):
     print(f"[SERVER] Starting on ws://localhost:{port}")
     print(f"[SERVER] Mode: {'MOCK' if mock else 'UDP LIVE'}")
-    print(f"[SERVER] Set VITE_WS_URL=ws://localhost:{port} in the frontend .env")
+    print(f"[SERVER] UDP ingest: :{udp_port}  (ESP32 → Madgwick → quaternions)")
+    print(f"[SERVER] Skeleton relay: → {SKELETON_SERVER_URL}  (upper_arm_r, forearm_r)")
+    print(f"[SERVER] Chest sensor omitted — phone ARKit handles chest via :8765 bridge")
 
     tasks = [
         asyncio.create_task(broadcast_loop(mock)),
+        asyncio.create_task(skeleton_relay_loop()),  # forward arm quats to point-cloud pipeline
     ]
 
     if not mock:
@@ -586,7 +638,8 @@ async def run(port: int, udp_port: int, mock: bool):
 # ---------------------------------------------------------------------------
 def main():
     parser = argparse.ArgumentParser(description="IronForm IMU → WebSocket server")
-    parser.add_argument("--port", type=int, default=8765, help="WebSocket port")
+    parser.add_argument("--port", type=int, default=8770,
+                        help="WebSocket port for the frontend (avoid 8765=ARKit bridge, 8767=skeleton out, 8769=ESP sensor in)")
     parser.add_argument("--udp-port", type=int, default=DEFAULT_UDP_PORT,
                         help="UDP port for ESP32 IMU ingest")
     parser.add_argument("--mock", action="store_true", help="Use synthetic data instead of live UDP")
