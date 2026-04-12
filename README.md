@@ -129,8 +129,8 @@ Open `arduino/sketch.ino` in the Arduino IDE and set per-board before flashing:
 #define DEVICE_ID 1       // 1 = chest, 2 = upper arm, 3 = forearm
 #define IS_AP     true    // true on exactly one board; false on the others
 
-const char* AP_SSID     = "IronForm";
-const char* AP_PASSWORD = "ironform1";
+const char* AP_SSID     = "Replay";
+const char* AP_PASSWORD = "Replay123";
 
 const IPAddress SERVER_IP(192, 168, 4, 10);  // Mac's IP on the AP network
 const uint16_t  SERVER_PORT = 9870;
