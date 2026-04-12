@@ -1,0 +1,4 @@
+ahrs>=0.3
+numpy
+scipy
+websockets>=12.0
