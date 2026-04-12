@@ -17,7 +17,7 @@ Real-time wearable motion capture. An iPhone + 3 ESP32 IMU nodes stream pose dat
 ┌─────────────────────────────────────────────────────┐
 │                       Mac                           │
 │                                                     │
-│  udp_ws_bridge.py :8765  ←── ARKT binary frames    │
+│  udp_ws_bridge.py :8765  ←── ARKT binary frames     │
 │                                                     │
 │  skeleton_server.py                                 │
 │    :8765 (consume frames)  → extract VIO + chest Q  │
