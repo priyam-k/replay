@@ -55,6 +55,18 @@ IMU_PACKET_FMT = "<BH6h"
 IMU_PACKET_SIZE = struct.calcsize(IMU_PACKET_FMT)
 
 TARGET_NAMES = ["IMU_1", "IMU_2", "IMU_3"]
+NOMINAL_SAMPLE_DT = 1.0 / 20.0
+MIN_SAMPLE_DT = 1.0 / 200.0
+MAX_SAMPLE_DT = 0.25
+
+# Stationary detection + gyro bias adaptation. The MPU6050 has enough zero-rate
+# offset that even a few tenths of a degree/sec will accumulate into visible
+# arm drift over a replay, so we continuously learn the bias whenever a sensor
+# appears still and also re-estimate it during T-pose calibration.
+STATIONARY_ACCEL_TOL_G = 0.12
+STATIONARY_GYRO_THRESH = math.radians(6.0)
+BIAS_UPDATE_TIME_CONSTANT = 6.0
+ZERO_RATE_GYRO_THRESH = math.radians(0.35)
 
 # Map the 1-byte DEVICE_ID from each ESP32 sketch to a logical IMU name.
 IMU_ID_MAP: Dict[int, str] = {1: "IMU_1", 2: "IMU_2", 3: "IMU_3"}
@@ -149,6 +161,16 @@ device_quats: Dict[str, np.ndarray] = {
 device_filters: Dict[str, Madgwick] = {
     name: Madgwick(gain=0.1, frequency=20.0) for name in TARGET_NAMES
 }
+device_gyro_biases: Dict[str, np.ndarray] = {
+    name: np.zeros(3, dtype=float) for name in TARGET_NAMES
+}
+latest_accels: Dict[str, np.ndarray] = {
+    name: np.array([0.0, 0.0, 1.0], dtype=float) for name in TARGET_NAMES
+}
+latest_gyros: Dict[str, np.ndarray] = {
+    name: np.zeros(3, dtype=float) for name in TARGET_NAMES
+}
+last_fusion_time: Dict[str, float] = {name: 0.0 for name in TARGET_NAMES}
 
 connected_clients: Set = set()
 
@@ -165,6 +187,7 @@ def imu_is_live(name: str) -> bool:
 # Calibration averaging state
 calibration_collecting = False
 calibration_buffers: Dict[str, List[np.ndarray]] = {name: [] for name in TARGET_NAMES}
+calibration_gyro_buffers: Dict[str, List[np.ndarray]] = {name: [] for name in TARGET_NAMES}
 calibration_frame_count = 0
 calibration_progress = 0.0  # 0.0 → 1.0
 
@@ -175,8 +198,8 @@ calibration_progress = 0.0  # 0.0 → 1.0
 #   Board +Y = up, board +Z = forward. → [-X, +Y, +Z]
 axis_remaps: Dict[str, list] = {
     "IMU_1": [[-1, 0], [1, 1], [-1, 2]],  # chest:     keep existing (tuned for chest mount)
-    "IMU_2": [[1, 0],  [1, 1], [1, 2]],   # upper arm: identity — let Madgwick use raw axes
-    "IMU_3": [[1, 0],  [1, 1], [1, 2]],   # forearm:   identity — let Madgwick use raw axes
+    "IMU_2": [[-1, 0], [1, 1], [1, 2]],   # upper arm: viewer debug showed out-X=-X, out-Y=+Y, out-Z=+Z
+    "IMU_3": [[-1, 0], [1, 1], [1, 2]],   # forearm:   same mount convention as upper arm
 }
 
 AXIS_LABELS = {"+X": [1, 0], "-X": [-1, 0], "+Y": [1, 1], "-Y": [-1, 1], "+Z": [1, 2], "-Z": [-1, 2], "0": [0, 0]}
@@ -188,6 +211,41 @@ def apply_remap(raw: np.ndarray, remap: list) -> np.ndarray:
     for i, (sign, src) in enumerate(remap):
         out[i] = sign * raw[src]
     return out
+
+
+def compute_sample_dt(name: str, now: float) -> float:
+    """Use wall-clock packet spacing instead of assuming a perfect 20 Hz stream."""
+    prev = last_fusion_time[name]
+    last_fusion_time[name] = now
+    if prev <= 0.0:
+        return NOMINAL_SAMPLE_DT
+    return float(np.clip(now - prev, MIN_SAMPLE_DT, MAX_SAMPLE_DT))
+
+
+def imu_is_stationary(accel: np.ndarray, gyro: np.ndarray) -> bool:
+    """Detect stillness so we can learn gyro zero-rate bias safely."""
+    accel_norm = np.linalg.norm(accel)
+    gyro_norm = np.linalg.norm(gyro)
+    return abs(accel_norm - 1.0) <= STATIONARY_ACCEL_TOL_G and gyro_norm <= STATIONARY_GYRO_THRESH
+
+
+def update_gyro_bias(name: str, gyro: np.ndarray, dt: float, stationary: bool) -> None:
+    """Low-pass the zero-rate bias only while the IMU appears motionless."""
+    if not stationary:
+        return
+    alpha = 1.0 - math.exp(-dt / BIAS_UPDATE_TIME_CONSTANT)
+    device_gyro_biases[name] = (
+        (1.0 - alpha) * device_gyro_biases[name] + alpha * gyro
+    )
+
+
+def reset_imu_filter_state(name: str) -> None:
+    """Reset fusion state after remaps/mode changes so convergence restarts cleanly."""
+    device_filters[name] = Madgwick(gain=0.1, frequency=20.0)
+    device_quats[name] = np.array([1.0, 0.0, 0.0, 0.0])
+    device_gyro_biases[name] = np.zeros(3, dtype=float)
+    latest_gyros[name] = np.zeros(3, dtype=float)
+    last_fusion_time[name] = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -219,10 +277,20 @@ def process_imu_packet(data: bytes, addr) -> None:
         remap = axis_remaps[name]
         accel = apply_remap(accel_raw, remap)
         gyro = apply_remap(gyro_raw, remap)
+        latest_accels[name] = accel
+        latest_gyros[name] = gyro
+
+        now = time.perf_counter()
+        dt = compute_sample_dt(name, now)
+        stationary = imu_is_stationary(accel, gyro)
+        update_gyro_bias(name, gyro, dt, stationary)
+        gyro_corrected = gyro - device_gyro_biases[name]
+        if stationary and np.linalg.norm(gyro_corrected) < ZERO_RATE_GYRO_THRESH:
+            gyro_corrected = np.zeros(3, dtype=float)
 
         q = device_quats[name]
         device_quats[name] = device_filters[name].updateIMU(
-            q, gyr=gyro, acc=accel
+            q, gyr=gyro_corrected, acc=accel, dt=dt
         )
         last_packet_time[name] = time.time()
     except Exception as e:
@@ -264,6 +332,7 @@ def start_calibration():
     calibration_progress = 0.0
     for name in TARGET_NAMES:
         calibration_buffers[name] = []
+        calibration_gyro_buffers[name] = []
     print("[CAL] Started collecting calibration frames...")
 
 
@@ -283,6 +352,7 @@ def collect_calibration_sample():
         # Convert to scipy convention [x, y, z, w]
         q_scipy = np.array([q[1], q[2], q[3], q[0]])
         calibration_buffers[imu_name].append(q_scipy)
+        calibration_gyro_buffers[imu_name].append(latest_gyros[imu_name].copy())
 
     calibration_frame_count += 1
     calibration_progress = min(1.0, calibration_frame_count / CALIBRATION_FRAMES)
@@ -294,7 +364,12 @@ def collect_calibration_sample():
         for imu_name, joint_name in imu_joint_map.items():
             avg_q = average_quaternions(calibration_buffers[imu_name])
             cal_quats[joint_name] = avg_q
+            if calibration_gyro_buffers[imu_name]:
+                device_gyro_biases[imu_name] = np.mean(
+                    np.array(calibration_gyro_buffers[imu_name]), axis=0
+                )
             print(f"[CAL] {imu_name} ({joint_name}): avg_q = {avg_q}")
+            print(f"[CAL] {imu_name} gyro bias = {device_gyro_biases[imu_name]}")
 
         fk_engine.set_calibration(cal_quats)
         calibration_captured = True
@@ -427,6 +502,8 @@ def switch_mode(new_mode: str):
     current_mode = new_mode
     mode_cfg = MODE_CONFIGS[new_mode]
     fk_engine = ForwardKinematics(mode_cfg["create_config"](), smooth_alpha=0.3)
+    for name in TARGET_NAMES:
+        reset_imu_filter_state(name)
     calibration_captured = False
     print(f"[MODE] Switched to {new_mode.upper()} mode (calibration reset)")
 
@@ -507,8 +584,7 @@ def handle_remap(msg: str):
             new_remap.append(AXIS_LABELS[a])
         axis_remaps[imu_name] = new_remap
         # Reset Madgwick filter so it re-converges with new axes
-        device_filters[imu_name] = Madgwick(gain=0.1, frequency=20.0)
-        device_quats[imu_name] = np.array([1.0, 0.0, 0.0, 0.0])
+        reset_imu_filter_state(imu_name)
         # Invalidate calibration since axes changed
         global calibration_captured
         calibration_captured = False
