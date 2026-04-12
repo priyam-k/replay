@@ -386,6 +386,8 @@ class ForwardKinematics:
         # Clear smoothing caches so the first post-calibration frame starts clean
         self._last_calibrated.clear()
         self._last_global.clear()
+        self._last_positions.clear()
+        self._angle_filter.reset()
     
     def _apply_calibration(self, joint_name: str, raw_rotation: Rotation) -> Rotation:
         """Apply calibration offset: q_calibrated = q_cal_inv * q_raw."""
@@ -402,6 +404,35 @@ class ForwardKinematics:
             )
             return Rotation.from_quat(blended)
         return q_new
+
+    def _find_nearest_sensor_ancestor(
+        self,
+        joint_name: str,
+        calibrated_rotations: Dict[str, Rotation],
+    ) -> Rotation:
+        """Return the calibrated rotation of the nearest sensor-equipped ancestor."""
+        ancestor = self.config.joints[joint_name].parent
+        while ancestor is not None:
+            ancestor_cfg = self.config.joints.get(ancestor)
+            if ancestor_cfg and ancestor_cfg.has_sensor and ancestor in calibrated_rotations:
+                return calibrated_rotations[ancestor]
+            ancestor = ancestor_cfg.parent if ancestor_cfg else None
+        return Rotation.identity()
+
+    def _direction_rotation(
+        self,
+        joint_name: str,
+        parent_direction: Rotation,
+        q_relative: Rotation,
+    ) -> Rotation:
+        """Rotation used for bone placement, with optional twist stripped out."""
+        axis_cfg = self._joint_axis_configs.get(joint_name)
+        if axis_cfg:
+            twist_axis = np.array(axis_cfg.twist_axis, dtype=float)
+            if np.linalg.norm(twist_axis) > 1e-8:
+                q_swing, _ = swing_twist_decompose(q_relative, twist_axis)
+                return parent_direction * q_swing
+        return parent_direction * q_relative
 
     def set_joint_axis_config(self, joint_name: str, config: JointAxisConfig) -> None:
         """Set or update axis semantics for a joint at runtime."""
@@ -442,6 +473,7 @@ class ForwardKinematics:
         positions: Dict[str, np.ndarray] = {}
         global_rotations: Dict[str, Rotation] = {}
         calibrated_rotations: Dict[str, Rotation] = {}
+        direction_rotations: Dict[str, Rotation] = {}
         
         # --- Root joint ---
         positions["root"] = self.config.root_position.copy()
@@ -451,12 +483,15 @@ class ForwardKinematics:
             cal = self._smooth("root", cal)
             calibrated_rotations["root"] = cal
             global_rotations["root"] = cal
+            direction_rotations["root"] = cal
         elif use_last_if_missing and "root" in self._last_calibrated:
             calibrated_rotations["root"] = self._last_calibrated["root"]
             global_rotations["root"] = self._last_global.get("root", Rotation.identity())
+            direction_rotations["root"] = global_rotations["root"]
         else:
             calibrated_rotations["root"] = Rotation.identity()
             global_rotations["root"] = Rotation.identity()
+            direction_rotations["root"] = Rotation.identity()
         
         # --- Traverse hierarchy (parent before child) ---
         processed = {"root"}
@@ -485,17 +520,13 @@ class ForwardKinematics:
                 child_cal = calibrated_rotations[joint_name]
                 
                 if joint_cfg.has_sensor:
-                    # Walk up to find nearest sensor-equipped ancestor
-                    # This is the joint whose calibrated rotation we compare against
-                    ancestor_cal = Rotation.identity()
-                    ancestor = parent_name
-                    while ancestor is not None:
-                        ancestor_cfg = self.config.joints.get(ancestor)
-                        if ancestor_cfg and ancestor_cfg.has_sensor and ancestor in calibrated_rotations:
-                            ancestor_cal = calibrated_rotations[ancestor]
-                            break
-                        ancestor = ancestor_cfg.parent if ancestor_cfg else None
-                    
+                    # Compare against the nearest sensor-equipped ancestor so
+                    # intermediate anatomical joints without sensors (for
+                    # example the shoulder) do not break the relative frame.
+                    ancestor_cal = self._find_nearest_sensor_ancestor(
+                        joint_name, calibrated_rotations
+                    )
+
                     # q_relative = q_ancestor_calibrated^-1 * q_child_calibrated
                     q_relative = ancestor_cal.inv() * child_cal
 
@@ -517,12 +548,16 @@ class ForwardKinematics:
                 parent_global = global_rotations.get(parent_name, Rotation.identity())
                 q_global = parent_global * q_relative
                 global_rotations[joint_name] = q_global
+                parent_direction = direction_rotations.get(parent_name, Rotation.identity())
+                direction_rotations[joint_name] = self._direction_rotation(
+                    joint_name, parent_direction, q_relative
+                )
                 
                 # ---- Compute position ----
                 parent_pos = positions[parent_name]
                 rest_dir = np.array(joint_cfg.rest_direction) if joint_cfg.rest_direction else np.array([1.0, 0.0, 0.0])
                 bone_vector = rest_dir * joint_cfg.bone_length
-                rotated_bone = q_global.apply(bone_vector)
+                rotated_bone = direction_rotations[joint_name].apply(bone_vector)
                 positions[joint_name] = parent_pos + rotated_bone
                 
                 processed.add(joint_name)
@@ -575,23 +610,21 @@ class ForwardKinematics:
             else:
                 calibrated[joint_name] = Rotation.identity()
         
-        # For each joint with a sensor, compute angle relative to parent (if parent has sensor)
+        # For each joint with a sensor, compute angle relative to the nearest
+        # sensor ancestor so non-sensor anatomical joints do not distort the
+        # reported value.
         for joint_name, joint_cfg in self.config.joints.items():
-            if joint_name == "root":
+            if joint_name == "root" or not joint_cfg.has_sensor:
                 continue
-            
-            parent_name = joint_cfg.parent
-            if parent_name is None:
+
+            if joint_name not in calibrated:
                 continue
-            
-            # Only compute angle if both this joint and parent have calibrated data
-            if joint_name not in calibrated or parent_name not in calibrated:
-                continue
-            
+
+            ancestor_cal = self._find_nearest_sensor_ancestor(joint_name, calibrated)
+
             # Relative rotation: R_rel = R_parent^-1 × R_child
-            rot_parent = calibrated[parent_name]
             rot_child = calibrated[joint_name]
-            rel_rotation = rot_parent.inv() * rot_child
+            rel_rotation = ancestor_cal.inv() * rot_child
             
             # Angle magnitude: norm of rotation vector (radians) -> degrees
             angle_rad = np.linalg.norm(rel_rotation.as_rotvec())
@@ -628,17 +661,9 @@ class ForwardKinematics:
             if not joint_cfg or joint_name == "root":
                 continue
 
-            # Find nearest sensor-equipped ancestor for relative quaternion
-            parent_name = joint_cfg.parent
-            ancestor_cal = Rotation.identity()
-            ancestor = parent_name
-            while ancestor is not None:
-                ancestor_cfg = self.config.joints.get(ancestor)
-                if ancestor_cfg and ancestor_cfg.has_sensor and ancestor in self._last_calibrated:
-                    ancestor_cal = self._last_calibrated[ancestor]
-                    break
-                ancestor = ancestor_cfg.parent if ancestor_cfg else None
-
+            ancestor_cal = self._find_nearest_sensor_ancestor(
+                joint_name, self._last_calibrated
+            )
             child_cal = self._last_calibrated.get(joint_name, Rotation.identity())
             q_rel = ancestor_cal.inv() * child_cal
 

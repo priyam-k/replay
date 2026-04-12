@@ -164,9 +164,9 @@ calibration_progress = 0.0  # 0.0 → 1.0
 #   Board top faces outward → board +X = wearer's LEFT (mirrored), so negate X.
 #   Board +Y = up, board +Z = forward. → [-X, +Y, +Z]
 axis_remaps: Dict[str, list] = {
-    "IMU_1": [[-1, 0], [1, 1], [1, 2]],  # chest: -X, +Y, +Z
-    "IMU_2": [[1, 0], [1, 1], [1, 2]],    # upper arm: default (adjust via UI)
-    "IMU_3": [[1, 0], [1, 1], [1, 2]],    # forearm: default (adjust via UI)
+    "IMU_1": [[-1, 0], [1, 1], [-1, 2]],  # chest:     Roll=-X, Pitch=+Y, Yaw=-Z
+    "IMU_2": [[1, 1],  [1, 2], [-1, 0]],  # upper arm: Roll=+Y, Pitch=+Z, Yaw=-X
+    "IMU_3": [[1, 1],  [-1, 2], [-1, 0]], # forearm:   Roll=+Y, Pitch=-Z, Yaw=-X
 }
 
 AXIS_LABELS = {"+X": [1, 0], "-X": [-1, 0], "+Y": [1, 1], "-Y": [-1, 1], "+Z": [1, 2], "-Z": [-1, 2], "0": [0, 0]}
