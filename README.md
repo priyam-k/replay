@@ -183,6 +183,7 @@ Open `http://localhost:8080` in Chrome or Safari. Hit **Launch Workspace** to en
 ### iPhone app
 
 Build and run `point-cloud/contentview.swift` in Xcode. The app tries several host IPs in order (USB tether, hotspot, mDNS) — connect the iPhone via USB and ensure Internet Sharing is active on the Mac for the tether route to work.
+Full XCode source at [priyam-k/replay-arkit](https://github.com/priyam-k/replay-arkit/)
 
 ---
 
