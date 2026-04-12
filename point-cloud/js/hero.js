@@ -12,8 +12,6 @@ let heroScrollY = 0;
 let heroActive = true;
 
 const PLY_FILE = './Scaniverse%202026-04-12%20051447.ply';
-// Hero renders at a fixed mid-quality — independent of the workspace slider
-const HERO_RES_PCT = 65;
 
 // ── PLY parser (binary_little_endian, XYZ float + RGB uchar) ────────────
 function parsePLY(buffer) {
@@ -51,8 +49,19 @@ function parsePLY(buffer) {
   return { positions, colors, count };
 }
 
-// Center + scale positions so the cloud fits in a ~3-unit radius sphere.
-// Returns the vertical center so we can tilt the camera to it.
+// Fix axis orientation: Scaniverse ARKit exports have Y-up, but often come
+// out sideways in Three.js world space. Rotate -90° around X: newY=-z, newZ=y.
+function fixAxes(positions, count) {
+  for (let i = 0; i < count; i++) {
+    const y = positions[i*3+1];
+    const z = positions[i*3+2];
+    positions[i*3+1] =  z;   // was -z, now upright
+    positions[i*3+2] = -y;
+  }
+}
+
+// Center + scale the full cloud to fit a ~3-unit radius sphere.
+// Returns midY so the camera can look at the vertical center.
 function normalizeCloud(positions, count) {
   let cx = 0, cy = 0, cz = 0;
   for (let i = 0; i < count; i++) {
@@ -71,12 +80,11 @@ function normalizeCloud(positions, count) {
   }
   const scale = 3 / Math.max(maxR, 0.001);
   for (let i = 0; i < count * 3; i++) positions[i] *= scale;
-  // Return the Y extent so the camera can look at mid-height
+
   let minY = Infinity, maxY = -Infinity;
   for (let i = 0; i < count; i++) {
     const y = positions[i*3+1];
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
   }
   return (minY + maxY) / 2;
 }
@@ -130,8 +138,8 @@ export function initHeroCloud() {
   heroScene = new THREE.Scene();
   heroScene.background = new THREE.Color(0xf2efee);
 
-  heroCam = new THREE.PerspectiveCamera(42, wrap.clientWidth / Math.max(wrap.clientHeight, 1), 0.01, 200);
-  heroCam.position.set(1.5, 0.5, 5);
+  heroCam = new THREE.PerspectiveCamera(30, wrap.clientWidth / Math.max(wrap.clientHeight, 1), 0.01, 200);
+  heroCam.position.set(0, 10, 10);
   heroCam.lookAt(0, 0, 0);
 
   heroRenderer = new THREE.WebGLRenderer({ antialias: true });
@@ -139,10 +147,15 @@ export function initHeroCloud() {
   heroRenderer.setSize(wrap.clientWidth, wrap.clientHeight);
   wrap.insertBefore(heroRenderer.domElement, wrap.firstChild);
 
-  heroScene.add(new THREE.GridHelper(8, 40, 0xd4ccc9, 0xe8e2e0));
+  // heroScene.add(new THREE.GridHelper(8, 40, 0xd4ccc9, 0xe8e2e0));
   heroScene.add(new THREE.AmbientLight(0xffffff, 0.8));
 
   window.addEventListener('scroll', () => { heroScrollY = window.scrollY; });
+  document.addEventListener('themechange', (e) => {
+    if (heroScene) heroScene.background = new THREE.Color(e.detail.dark ? 0x1a1714 : 0xf2efee);
+    const canvas = document.querySelector('#hero-cloud-wrap canvas');
+    if (canvas) canvas.style.borderColor = e.detail.dark ? '#3a3430' : '#d4c8c6';
+  });
 
   function animate() {
     if (!heroActive) return;
@@ -163,18 +176,48 @@ export function initHeroCloud() {
     })
     .then(buf => {
       const { positions, colors, count } = parsePLY(buf);
+      fixAxes(positions, count);
       const midY = normalizeCloud(positions, count);
 
-      // Tilt camera to the mid-height of the cloud
-      heroCam.position.set(1.5, midY + 1.0, 5.5);
-      heroCam.lookAt(0, midY, 0);
+      // 30° down: horizontal z=2.4, height above target=1.5 → atan(1.5/2.4)≈32°
+      // LookAt slightly above midY to pull cropped-top content into frame
+      heroCam.position.set(0.3, midY + 1.5, 1);
+      heroCam.lookAt(-0.05, midY+0.5, -0.15);
 
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       geo.setAttribute('color',    new THREE.BufferAttribute(colors, 3));
 
-      const mat = makeSplatMaterial();
-      applySplatUniforms(mat, HERO_RES_PCT);
+      // Solid opaque discs — no transparency, no z-order artifacts from any angle.
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          baseSize:  { value: 5 },
+          maxPxSize: { value: 60 },
+        },
+        vertexShader: `
+          attribute vec3 color;
+          varying   vec3 vColor;
+          uniform float baseSize;
+          uniform float maxPxSize;
+          void main() {
+            vColor = color;
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = clamp(baseSize * (1.5 / -mv.z), 1.0, maxPxSize);
+            gl_Position  = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          varying vec3 vColor;
+          void main() {
+            vec2 uv = gl_PointCoord - 0.5;
+            if (dot(uv, uv) > 0.25) discard;
+            gl_FragColor = vec4(vColor, 1.0);
+          }
+        `,
+        transparent: false,
+        depthWrite:  true,
+        vertexColors: false,
+      });
 
       heroPoints = new THREE.Points(geo, mat);
       heroScene.add(heroPoints);
@@ -190,7 +233,7 @@ export function initHeroCloud() {
       geo.setAttribute('color',    new THREE.BufferAttribute(colors, 3));
 
       const mat = makeSplatMaterial();
-      applySplatUniforms(mat, HERO_RES_PCT);
+      applySplatUniforms(mat, 65);
 
       heroPoints = new THREE.Points(geo, mat);
       heroScene.add(heroPoints);

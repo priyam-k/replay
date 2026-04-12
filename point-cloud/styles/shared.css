@@ -14,6 +14,7 @@ body {
   background-size: 16px 16px;
   color: #1f1a19;
   font-family: "Inter", sans-serif;
+  transition: background-color 0.2s, color 0.2s;
 }
 
 /* ── Cursor glow ───────────────────────────────────────────────────────── */
@@ -193,3 +194,74 @@ body {
 .sd-btn:hover {
   background: #ebe6e4; color: #953632;
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   DARK MODE  — warm charcoal, not navy, not pure black
+   ═══════════════════════════════════════════════════════════════════════ */
+
+html.dark body {
+  background-color: #1c1917;
+  background-image: radial-gradient(#2e2926 0.5px, transparent 0.5px);
+  color: #ede8e6;
+}
+
+/* Nav */
+html.dark header {
+  background-color: rgba(28,25,23,0.92) !important;
+  border-color: #3a3430 !important;
+}
+
+/* Hero page text/border helpers */
+html.dark .text-on-surface  { color: #ede8e6; }
+html.dark .text-muted        { color: #9a9290; }
+html.dark .border-border-subtle { border-color: #3a3430; }
+html.dark .bg-surface        { background-color: #272220; }
+html.dark .bg-bg             { background-color: #1c1917; }
+html.dark .bg-bg-alt         { background-color: #242120; }
+html.dark .border-l-4.border-primary  { border-color: #953632; }
+html.dark .border-l-4.border-secondary { border-color: #2E6897; }
+
+/* Hero sensor rows */
+html.dark .bg-surface.p-5   { background-color: #272220; }
+html.dark .bg-surface.p-5:hover,
+html.dark .group:hover.bg-bg { background-color: #2f2b28; }
+
+/* Hero recordings */
+html.dark .bg-surface.border { background-color: #272220; border-color: #3a3430; }
+html.dark .rec-row           { border-color: #3a3430; }
+html.dark .rec-row:hover     { background: rgba(149,54,50,0.08); }
+
+/* Feature cards */
+html.dark .bg-surface.p-10  { background-color: #272220; }
+
+/* Hero cloud border */
+html.dark #hero-cloud-wrap canvas { border-color: #3a3430; }
+
+/* Workspace chrome */
+html.dark #workspace         { background: #1c1917; }
+html.dark #ws-topbar         { background-color: #222020; border-color: #3a3430; }
+html.dark #avatar-panel      { background: #222020; border-color: #3a3430; }
+html.dark #main-view         { background: #181614; }
+html.dark #toolbar           { background-color: #222020; border-color: #3a3430; }
+html.dark #timeline          { background-color: #222020; border-color: #3a3430; }
+html.dark #settings-drawer   { background: #222020; border-color: #3a3430; box-shadow: -4px 0 32px rgba(0,0,0,0.55); }
+html.dark .sd-title          { border-color: #3a3430; }
+html.dark .sd-imu-grid select { background: #1c1917; color: #ede8e6; border-color: #3a3430; }
+html.dark .sd-btn            { background: #1c1917; color: #9a9290; border-color: #3a3430; }
+html.dark .sd-btn:hover      { background: #272220; color: #953632; }
+
+/* Toolbar buttons */
+html.dark .tb-btn            { color: #9a9290; }
+html.dark .tb-btn:hover      { background: rgba(149,54,50,0.10); color: #c05550; }
+html.dark .tb-btn.active     { background: rgba(149,54,50,0.15); border-color: rgba(149,54,50,0.3); color: #c05550; }
+html.dark .tb-btn .key       { background: #2a2624; color: #7a7270; }
+
+/* Sensor bar dots/text — lighter so it reads on the dark topbar */
+html.dark .sb-sensor,
+html.dark .sb-sensor *       { color: #c2bdb9 !important; }
+html.dark #sb-mode           { color: #c2bdb9; }
+html.dark #ws-topbar .font-headline { color: #953632; }
+html.dark .w-px.bg-border-subtle { background-color: #3a3430; }
+
+/* Footer */
+html.dark footer             { border-color: #3a3430; }

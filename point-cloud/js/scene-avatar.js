@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 
 export let avScene, avCamera, avRenderer;
+let avFloorMat;
 
 export function initAvatarScene(container) {
   avScene = new THREE.Scene();
@@ -22,13 +23,16 @@ export function initAvatarScene(container) {
   dirLight.position.set(1, 3, 2);
   avScene.add(dirLight);
 
-  const floor = new THREE.Mesh(
-    new THREE.CircleGeometry(0.5, 32),
-    new THREE.MeshBasicMaterial({ color: 0xe0dbd9, transparent: true, opacity: 0.5 })
-  );
+  avFloorMat = new THREE.MeshBasicMaterial({ color: 0xe0dbd9, transparent: true, opacity: 0.5 });
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(0.5, 32), avFloorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = 0.001;
   avScene.add(floor);
+}
+
+export function setAvatarTheme(dark) {
+  avScene.background = new THREE.Color(dark ? 0x1e1b19 : 0xf5f3f2);
+  if (avFloorMat) avFloorMat.color.setHex(dark ? 0x2e2a28 : 0xe0dbd9);
 }
 
 export function resizeAvatar(container) {

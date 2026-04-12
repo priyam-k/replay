@@ -1,18 +1,27 @@
 /**
  * App entry point — wires all modules together, starts render loop.
  */
+import * as THREE from 'three';
 import { state } from './state.js';
 import { initHeroCloud, resizeHero, dismissHero, buildRecordingsList } from './hero.js';
-import { initMainScene, resizeMain, scene, camera, renderer, controls } from './scene-main.js';
-import { initAvatarScene, resizeAvatar, avScene, avCamera, avRenderer } from './scene-avatar.js';
+import { initMainScene, resizeMain, setMainTheme, scene, camera, renderer, controls } from './scene-main.js';
+import { initAvatarScene, resizeAvatar, setAvatarTheme, avScene, avCamera, avRenderer } from './scene-avatar.js';
 import { initSkeletonVisuals } from './skeleton-visuals.js';
 import { updateUI, initToolbar, initKeyboardShortcuts, initResolutionSlider } from './ui.js';
 import { initTimeline, initDragDrop, loadSession } from './recording.js';
 import { buildIMUSettings } from './imu-config.js';
 import { connectPC, connectSkel, connectIMU } from './websocket.js';
+import { initTheme, isDark } from './theme.js';
 
 // ── Wire the global UI update callback ──────────────────────────────────
 state.onUpdate = updateUI;
+
+// ── Theme ────────────────────────────────────────────────────────────────
+try { initTheme(); } catch(e) { console.warn('theme init failed', e); }
+document.addEventListener('themechange', (e) => {
+  const dark = e.detail.dark;
+  try { setMainTheme(dark); setAvatarTheme(dark); } catch(e) { console.warn('theme change failed', e); }
+});
 
 // ── Cursor glow effect ──────────────────────────────────────────────────
 const cursorGlow = document.getElementById('cursor-glow');

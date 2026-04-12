@@ -46,13 +46,21 @@ tailwind.config = {
   <!-- Nav -->
   <header class="fixed top-0 w-full z-50 bg-[#f5f2f1]/90 backdrop-blur-sm border-b border-border-subtle">
     <div class="grid grid-cols-3 items-center px-8 md:px-12 h-14 max-w-[1400px] mx-auto">
-      <span class="text-xl font-bold tracking-tighter text-primary font-headline">REPLAY</span>
+      <span class="flex items-center gap-2 text-xl font-bold tracking-tighter text-primary font-headline">
+        <svg class="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
+        </svg>
+        REPLAY
+      </span>
       <nav class="hidden md:flex items-center justify-center gap-8">
         <a class="font-headline uppercase tracking-[0.05em] text-xs font-bold text-primary border-b-2 border-primary pb-0.5" href="#">HOME</a>
         <a class="font-headline uppercase tracking-[0.05em] text-xs font-bold text-muted hover:text-primary transition-colors" href="#sensors">SENSORS</a>
         <a class="font-headline uppercase tracking-[0.05em] text-xs font-bold text-muted hover:text-primary transition-colors" href="#recordings">LIBRARY</a>
       </nav>
-      <div class="flex justify-end">
+      <div class="flex items-center justify-end gap-3">
+        <button class="btn-theme w-8 h-8 flex items-center justify-center text-muted hover:text-primary transition-colors" title="Toggle dark mode">
+          <span class="material-symbols-outlined theme-icon text-lg">dark_mode</span>
+        </button>
         <button onclick="document.getElementById('hero-launch-btn').click()" class="px-5 py-2 bg-primary text-white font-headline font-bold uppercase tracking-widest text-[10px] hover:bg-primary/90 active:scale-[0.97] transition-all">
           LAUNCH WORKSPACE
         </button>
@@ -64,9 +72,14 @@ tailwind.config = {
 
     <!-- Hero -->
     <div class="text-center mb-6">
-      <h1 class="text-7xl md:text-9xl font-bold font-headline text-primary tracking-tighter leading-none mb-3">
-        REPLAY
-      </h1>
+      <div class="flex items-center justify-center gap-4 md:gap-6 mb-3">
+        <svg class="w-14 h-14 md:w-[5.5rem] md:h-[5.5rem] flex-shrink-0 text-primary" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
+        </svg>
+        <h1 class="text-7xl md:text-9xl font-bold font-headline text-primary tracking-tighter leading-none">
+          REPLAY
+        </h1>
+      </div>
       <p class="font-mono text-muted uppercase tracking-[0.25em] text-xs">
         real-life motion capture
       </p>
@@ -78,6 +91,9 @@ tailwind.config = {
         SAMPLE CAPTURE // SCROLL TO ROTATE
       </div>
     </div>
+
+
+    <div style="padding: 7px"></div>
 
     <!-- Cloud actions -->
     <div class="flex items-center justify-center gap-4 mb-14">
@@ -201,7 +217,12 @@ tailwind.config = {
 <div id="workspace">
   <!-- Top sensor bar -->
   <div id="ws-topbar" class="h-12 flex items-center gap-0 bg-surface border-b border-border-subtle px-4 flex-shrink-0 z-50">
-    <button id="btn-home" class="text-sm font-bold tracking-tighter text-primary font-headline mr-5 hover:opacity-70 transition-opacity cursor-pointer bg-transparent border-none p-0">REPLAY</button>
+    <button id="btn-home" class="flex items-center gap-1.5 text-sm font-bold tracking-tighter text-primary font-headline mr-5 hover:opacity-70 transition-opacity cursor-pointer bg-transparent border-none p-0">
+      <svg class="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
+      </svg>
+      REPLAY
+    </button>
     <div class="sb-sensor flex items-center gap-2 px-4 h-full border-r border-border-subtle text-xs text-muted font-mono" id="sb-pc">
       <div class="sb-dot w-[7px] h-[7px] rounded-full bg-muted/30 transition-all"></div>LiDAR :8765
     </div>
@@ -212,6 +233,9 @@ tailwind.config = {
       <div class="sb-dot w-[7px] h-[7px] rounded-full bg-muted/30 transition-all"></div>IMU :8770
     </div>
     <div id="sb-mode" class="ml-auto font-mono text-xs font-bold uppercase tracking-widest text-muted">LIVE</div>
+    <button class="btn-theme ml-3 w-8 h-8 flex items-center justify-center text-muted hover:text-primary transition-colors flex-shrink-0" title="Toggle dark mode">
+      <span class="material-symbols-outlined theme-icon text-base">dark_mode</span>
+    </button>
   </div>
 
   <!-- Layout row -->

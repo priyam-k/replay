@@ -6,6 +6,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { makeSplatMaterial } from './splat-material.js';
 
 export let scene, camera, renderer, controls;
+let mainGrid;
 export let liveCloud, liveGeo, livePosAttr, liveColAttr;
 export let camMarker;
 
@@ -28,7 +29,8 @@ export function initMainScene(container) {
   controls.enableDamping = true;
   controls.dampingFactor = 0.06;
 
-  scene.add(new THREE.GridHelper(6, 60, 0xc8cdd4, 0xdfe1e5));
+  mainGrid = new THREE.GridHelper(6, 60, 0xc8cdd4, 0xdfe1e5);
+  scene.add(mainGrid);
   scene.add(new THREE.AmbientLight(0xffffff, 0.7));
   const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
   dirLight.position.set(2, 4, 3);
@@ -52,6 +54,19 @@ export function initMainScene(container) {
     new THREE.MeshBasicMaterial({ color: 0x953632 })
   );
   scene.add(camMarker);
+}
+
+export function setMainTheme(dark) {
+  scene.background = new THREE.Color(dark ? 0x181614 : 0xf0f1f3);
+  if (mainGrid) {
+    mainGrid.material.color.setHex(dark ? 0x302b28 : 0xc8cdd4);
+    mainGrid.material.vertexColors = false;
+    // GridHelper uses a LineSegments material; update both line color slots
+    if (Array.isArray(mainGrid.material)) {
+      mainGrid.material[0].color.setHex(dark ? 0x3a3430 : 0xc8cdd4);
+      mainGrid.material[1].color.setHex(dark ? 0x272220 : 0xdfe1e5);
+    }
+  }
 }
 
 export function resizeMain(container) {
