@@ -63,8 +63,8 @@ def create_arm_config() -> KinematicConfig:
             axis_config=JointAxisConfig(
                 twist_axis=[1.0, 0.0, 0.0],    # Roll: bone axis (pronation/supination)
                 flexion_axis=[0.0, 0.0, 1.0],   # Pitch: elbow flexion/extension
-                is_hinge=True,
-                constraint_strength=0.0,         # Hard hinge
+                is_hinge=False,
+                constraint_strength=1.0,         # No constraint (readout only)
             ),
         ),
     }
@@ -263,8 +263,8 @@ def create_leg_config() -> KinematicConfig:
             axis_config=JointAxisConfig(
                 twist_axis=[0.0, -1.0, 0.0],   # Roll: bone axis (tibial rotation)
                 flexion_axis=[1.0, 0.0, 0.0],   # Pitch: knee flexion/extension
-                is_hinge=True,
-                constraint_strength=0.0,         # Hard hinge
+                is_hinge=False,
+                constraint_strength=1.0,         # No constraint (readout only)
             ),
         ),
     }

@@ -770,11 +770,18 @@ class TestFKWithHingeConstraint:
 
     def test_hinge_constraint_affects_position(self):
         """Hinge constraint should correct the forearm position (remove off-axis swing)."""
-        # Config WITH hinge
-        fk_hinge = ForwardKinematics(ARM_CONFIG, smooth_alpha=1.0)
+        # Config WITH hinge (explicitly enabled — default is now off)
+        from configs import create_arm_config
+        config_hinge = create_arm_config()
+        config_hinge.joints["forearm"].axis_config = JointAxisConfig(
+            twist_axis=[1.0, 0.0, 0.0],
+            flexion_axis=[0.0, 0.0, 1.0],
+            is_hinge=True,
+            constraint_strength=0.0,
+        )
+        fk_hinge = ForwardKinematics(config_hinge, smooth_alpha=1.0)
 
         # Config WITHOUT hinge
-        from configs import create_arm_config
         config_no_hinge = create_arm_config()
         config_no_hinge.joints["forearm"].axis_config = None
         fk_no_hinge = ForwardKinematics(config_no_hinge, smooth_alpha=1.0)
