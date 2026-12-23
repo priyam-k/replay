@@ -2,6 +2,16 @@
 
 Real-time wearable motion capture. An iPhone + 3 ESP32 IMU nodes stream pose data to a Mac, which runs forward kinematics and renders a live 3D skeleton overlaid on an ARKit point cloud. Sessions can be recorded and replayed frame-by-frame.
 
+[![Watch the Replay demo video](docs/images/video.jpg)](https://youtu.be/VxwPjytatZA)
+
+*Click to watch the demo on YouTube.*
+
+![A LiDAR point cloud of the Bitcamp table with the tracked skeleton standing in it](docs/images/point-cloud.jpg)
+
+| Workspace | Another capture |
+|---|---|
+| ![The Replay workspace: a posed avatar beside a LiDAR capture of the hall, with a timeline underneath](docs/images/workspace.jpg) | ![A room as a point cloud, with the avatar's arm raised to match the tracked figure](docs/images/room.jpg) |
+
 ---
 
 ## System Overview
